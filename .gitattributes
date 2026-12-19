@@ -1,0 +1,6 @@
+# Normalize line endings across Windows/Linux/macOS
+* text=auto
+
+# Tell GitHub Linguist to classify docs and benchmark fixtures accurately
+docs/** linguist-documentation
+backend/benchmarks/** linguist-vendored
