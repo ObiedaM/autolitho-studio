@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+~$*
+data/
+local_presentations/
+Test_Data_Pack/
+guide_assets/
+.DS_Store

@@ -1,0 +1,1079 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AutoLitho Studio</title>
+  <link rel="icon" href="/static/autolitho.ico" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,400&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body class="simple-mode">
+  <!-- TOP WORKSTATION BAR -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="wordmark">
+        <svg class="wm-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+          <path d="M9 3v18M15 3v18M3 9h18M3 15h18"></path>
+        </svg>
+        <span class="wm-title">AutoLitho Studio</span>
+        <span class="wm-ver">6.2</span>
+      </div>
+      <div class="v-sep"></div>
+      <div class="seg-group" role="group" aria-label="Workspace Complexity">
+        <button id="btnModeSimple" class="seg-item active" data-ui="simple" title="Clean 3-step mask automation view">Simple</button>
+        <button id="btnModeAdvanced" class="seg-item" data-ui="advanced" title="Unlock all 7 tabs: Quick Compare, Data Canvas, Server, Evolve, Projects &amp; Lab">Advanced</button>
+      </div>
+      <div class="v-sep"></div>
+      <div class="seg-group" role="group" aria-label="Simulation Engine">
+        <button id="btnEngineLocal" class="seg-item active" data-mode="local">Local Optical</button>
+        <button id="btnEngineSlitho" class="seg-item" data-mode="slitho">
+          <span id="slithoDot" class="status-dot dot-muted"></span>Campus S-Litho
+        </button>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <button id="serverStatusBtn" class="telemetry-btn" title="Open Server SSH Connection Manager">
+        <span id="serverDot" class="status-dot dot-muted"></span>
+        <span id="serverStatusLabel" class="mono">Checking SSH…</span>
+      </button>
+      <button id="btnOpenGuide" class="btn btn-subtle btn-sm" title="How Algorithms, Grey Wolf, Manual OPC &amp; Exposure Work">? Guide</button>
+      <span id="genIndicator" class="mono-pill adv-only">Gen 0 · 0 runs</span>
+      <button id="btnToggleTerminal" class="btn btn-subtle btn-sm adv-only" title="Toggle Live SSH & Engine Command Terminal">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+        Terminal
+      </button>
+      <button id="btnQuickSave" class="btn btn-subtle btn-sm adv-only">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+        Save Project
+      </button>
+    </div>
+  </header>
+
+  <!-- DESKTOP SHELL: LEFT ACTIVITY BAR + VIEW CONTAINER -->
+  <div class="shell">
+    <nav class="rail" aria-label="Workspace Navigation">
+      <button class="rail-btn active" data-view="studio" title="01 · Workbench (Input Mask, Exposure Pupil, OPC/ILT/SMO &amp; CD Cutline)">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+        <span>Work</span>
+      </button>
+      <button class="rail-btn" data-view="batch" title="02 · Overnight Batch Queue (Local or Detached Campus Linux Daemon)">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        <span>Overnight</span>
+      </button>
+      <button class="rail-btn" data-view="compact" title="03 · Benchmark (S-Litho vs. OpenILT, Calibration &amp; Policy Tuning)">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+        <span>Bench</span>
+      </button>
+      <button class="rail-btn" data-view="ssh" title="04 · Server, Live Wire Proof, Full Shell &amp; Projects">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><polyline points="7 10 10 13 7 16"/><line x1="12" y1="16" x2="17" y2="16"/></svg>
+        <span>Server</span>
+      </button>
+    </nav>
+
+    <main class="main-area">
+      <!-- ==================== VIEW 1: STUDIO ==================== -->
+      <div id="view-studio" class="view active">
+        <div class="studio-grid">
+          <!-- LEFT INSPECTOR COLUMN -->
+          <aside class="inspector-col">
+            <section class="card">
+              <div class="card-head">
+                <span class="card-title"><span class="simple-step">01 ·</span> Input Mask (Target)</span>
+                <button class="text-btn adv-only" id="btnJumpImport">+ Import / Draw</button>
+                <label class="text-btn simple-only" for="simpleFileInput" style="cursor:pointer;">+ Upload .GDS / .PNG</label>
+                <input id="simpleFileInput" type="file" accept=".gds,.gds2,.png,.jpg,.jpeg,.bmp" style="display:none;" />
+              </div>
+              <div class="seg-group" style="width:100%;margin-bottom:7px;">
+                <button id="btnTabMyMasks" class="seg-item" style="flex:1;" type="button">My Masks (<span id="myMaskCount">0</span>)</button>
+                <button id="btnTabSamples" class="seg-item active" style="flex:1;" type="button">Samples (<span id="sampleMaskCount">6</span>)</button>
+              </div>
+              <div class="simple-only" style="margin-bottom:8px;">
+                <select id="simpleIccadSelect" class="input mono" style="font-size:11.5px;padding:5px 8px;">
+                  <option value="">Load ICCAD 2013 Contest Clip…</option>
+                </select>
+              </div>
+              <div id="layoutList" class="layout-list"></div>
+            </section>
+
+            <section class="card">
+              <div class="card-head">
+                <span class="card-title"><span class="simple-step">02 ·</span> Automate Photomask</span>
+                <button id="opticsSummaryTag" class="text-btn mono" type="button" title="Click to adjust Exposure &amp; Illumination (Annular, Dipole, NA, Wavelength)">405nm · NA 0.40 · Conv ▾</button>
+              </div>
+
+              <p class="simple-only help-copy" style="margin-bottom:8px;">
+                Automatically edits the photomask stencil (OPC/ILT) and simulates light physics until the printed wafer matches your target.
+              </p>
+
+              <label class="field-lbl" for="solverSelect">Method</label>
+              <select id="solverSelect" class="input">
+                <option value="agentic_opc">Auto OPC (Agentic AI — Best Default)</option>
+                <option value="smo_gwo">Joint Source-Mask Optimization (SMO · Mirjalili GWO)</option>
+                <option value="gwo_opc">Grey Wolf Optimizer (Mirjalili GWO · Mask Only)</option>
+                <option value="adaptive_opc">Adaptive Hotspot OPC</option>
+                <option value="gradient_ilt">Gradient ILT (Built-In Curvilinear)</option>
+                <option value="openilt_github">GitHub OpenOPC/OpenILT (PyTorch)</option>
+              </select>
+
+              <div class="field-row-2 adv-only">
+                <div>
+                  <div class="range-head"><span>Iterations</span><span id="iterVal" class="mono">4</span></div>
+                  <input id="iterSlider" type="range" min="2" max="10" value="4" />
+                </div>
+                <div id="packWrap" class="hidden">
+                  <div class="range-head"><span>Wolf Pack</span><span id="packVal" class="mono">6</span></div>
+                  <input id="packSlider" type="range" min="4" max="8" value="6" />
+                </div>
+              </div>
+
+              <label class="check-row adv-only">
+                <input id="chkPlaybook" type="checkbox" checked />
+                <span>Warm-start from playbook memory</span>
+              </label>
+
+              <label id="signoffWrap" class="check-row hidden adv-only">
+                <input id="chkSlithoSignoff" type="checkbox" />
+                <span>Verify final ILT mask on Campus S-Litho</span>
+              </label>
+
+              <button id="btnRunOptimize" class="btn btn-primary btn-full" style="margin-top:10px;">Automate Photomask</button>
+            </section>
+
+            <!-- LITHOGRAPHY EXPOSURE & ILLUMINATION TOOL -->
+            <section id="exposureCard" class="card adv-only">
+              <details id="opticsDetails">
+                <summary class="card-head summary-head">
+                  <span class="card-title">Exposure &amp; Illumination Tool</span>
+                  <span class="mono muted-xs" style="white-space:nowrap;flex-shrink:0;">Annular / NA ▾</span>
+                </summary>
+
+                <div style="margin-top:10px;display:flex;gap:6px;align-items:flex-end;">
+                  <div style="flex:1;min-width:0;">
+                    <label class="field-lbl" for="expPresetSelect">Scanner Preset</label>
+                    <select id="expPresetSelect" class="input mono" style="font-size:11px;">
+                      <option value="">Custom Exposure Setup</option>
+                    </select>
+                  </div>
+                  <button id="btnAutoMatchExposure" class="btn btn-primary btn-xs" type="button" style="height:29px;white-space:nowrap;" title="Analyze this mask's minimum width &amp; orientation to pick ideal Wavelength, NA &amp; Illumination">Auto-Match</button>
+                </div>
+                <div id="expReasonText" class="mono muted-xs" style="margin-top:6px;line-height:1.4;">Click Auto-Match to pick the best scanner &amp; illumination for this mask.</div>
+
+                <div class="pupil-row">
+                  <canvas id="pupilCanvas" width="112" height="112" title="Live Illumination Pupil Source Map"></canvas>
+                  <div style="flex:1;min-width:0;">
+                    <label class="field-lbl" for="optSourceType">Illumination Source</label>
+                    <select id="optSourceType" class="input mono" style="font-size:11.5px;">
+                      <option value="conventional">Conventional (Circular)</option>
+                      <option value="annular">Annular (Ring OAI)</option>
+                      <option value="dipole_x">Dipole-X (Vertical Lines)</option>
+                      <option value="dipole_y">Dipole-Y (Horiz. Lines)</option>
+                      <option value="quadrupole">Quadrupole (X + Y)</option>
+                      <option value="quasar">Quasar (45° 4-Arc)</option>
+                    </select>
+                    <label class="field-lbl" style="margin-top:6px;" for="optPolarization">Polarization</label>
+                    <select id="optPolarization" class="input mono" style="font-size:11.5px;">
+                      <option value="unpolarized">Unpolarized</option>
+                      <option value="te">Linear TE</option>
+                      <option value="tm">Linear TM</option>
+                      <option value="azimuthal">Azimuthal (193i)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="form-grid-2" style="margin-top:8px;">
+                  <div><label class="field-lbl">Sigma Outer (σ_out)</label><input id="optSigmaOut" class="input mono" type="number" step="0.05" min="0.10" max="0.98" value="0.65" /></div>
+                  <div><label class="field-lbl">Sigma Inner (σ_in)</label><input id="optSigmaIn" class="input mono" type="number" step="0.05" min="0.00" max="0.90" value="0.35" /></div>
+                  <div><label class="field-lbl">Pole Angle (°)</label><input id="optPoleAngle" class="input mono" type="number" step="5" min="15" max="90" value="45" /></div>
+                  <div><label class="field-lbl">Source Rot (°)</label><input id="optSourceRot" class="input mono" type="number" step="15" min="0" max="90" value="0" /></div>
+                  <div><label class="field-lbl">Wavelength (nm)</label><input id="optWavelength" class="input mono" type="number" step="1" value="405" /></div>
+                  <div><label class="field-lbl">Numerical Aperture</label><input id="optNA" class="input mono" type="number" step="0.05" min="0.1" max="1.4" value="0.40" /></div>
+                  <div><label class="field-lbl">Immersion (n)</label><input id="optImmersion" class="input mono" type="number" step="0.01" min="1.00" max="1.65" value="1.00" /></div>
+                  <div><label class="field-lbl">Dose (mJ/cm²)</label><input id="optDose" class="input mono" type="number" step="1" value="45" /></div>
+                  <div><label class="field-lbl">Defocus ± (nm)</label><input id="optDefocus" class="input mono" type="number" step="10" value="250" /></div>
+                  <div><label class="field-lbl">Dose ± (%)</label><input id="optDoseDelta" class="input mono" type="number" step="1" min="1" max="20" value="8" /></div>
+                  <div><label class="field-lbl">Window (nm)</label><input id="optWindow" class="input mono" type="number" step="100" value="3200" /></div>
+                  <div><label class="field-lbl">EPE Spec (nm)</label><input id="optEpeSpec" class="input mono" type="number" step="5" value="45" /></div>
+                </div>
+                <div style="margin-top:8px;">
+                  <label class="field-lbl">S-Litho Server Template (.slo)</label>
+                  <select id="optTemplateSlo" class="input mono">
+                    <option value="">Default (FIRM_Serif_Correction.slo)</option>
+                  </select>
+                </div>
+                <button id="btnApplyOptics" class="btn btn-primary btn-full" style="margin-top:8px;">Apply Exposure &amp; Re-Simulate</button>
+              </details>
+            </section>
+
+            <!-- MANUAL OPC RECIPE LAB (LIVE VISUAL SLIDERS) -->
+            <section id="manualOpcCard" class="card adv-only">
+              <details id="manualOpcDetails">
+                <summary class="card-head summary-head">
+                  <span class="card-title">Manual OPC Sliders (Amber / Red)</span>
+                  <button id="btnZeroRecipe" class="text-btn" type="button">Zero</button>
+                </summary>
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-top:8px;">
+                  <label class="check-row" style="margin:0;">
+                    <input id="chkLiveManual" type="checkbox" checked />
+                    <span>Live Preview as I drag (Local)</span>
+                  </label>
+                  <span class="mono muted-xs">Amber=Add · Red=Cut</span>
+                </div>
+                <div id="recipeControls" class="opc-slider-list" style="margin-top:8px;"></div>
+                <button id="btnSimManual" class="btn btn-subtle btn-full" style="margin-top:10px;">Simulate Recipe</button>
+              </details>
+            </section>
+          </aside>
+
+          <!-- RIGHT WORKSPACE STAGE -->
+          <section class="stage-col">
+            <!-- OPERATION BAR -->
+            <div id="opBar" class="op-bar">
+              <span id="opDot" class="status-dot dot-ok"></span>
+              <span id="opMessage">Ready. Select a layout or import your own GDS/PNG mask to begin.</span>
+              <div id="exportActions" class="op-actions hidden">
+                <button id="btnGuiHandoff" class="btn btn-subtle btn-xs" title="Generate 1-line MobaXterm X11 command to inspect this mask in Synopsys S-Litho GUI">Open in S-Litho GUI</button>
+                <a id="linkExportReport" class="btn btn-subtle btn-xs" href="#" target="_blank" title="Open printable Before/After Lab Report">Lab Report</a>
+                <a id="linkExportGds" class="btn btn-subtle btn-xs" href="#" download>Export .GDS</a>
+                <a id="linkExportScript" class="btn btn-subtle btn-xs" href="#" target="_blank">S-Litho Script</a>
+              </div>
+            </div>
+
+            <!-- PRECISION METRIC LEDGER (Hairline table-bar, tabular-nums, zero cookie-cutter cards) -->
+            <div class="metric-ledger">
+              <div class="metric-cell">
+                <div class="m-lbl">Composite Score</div>
+                <div id="kpiScore" class="m-val mono">—</div>
+                <div id="kpiScoreDelta" class="m-sub mono">Lower is better</div>
+              </div>
+              <div class="metric-cell">
+                <div class="m-lbl">Mean / Max EPE</div>
+                <div id="kpiEpe" class="m-val mono">—</div>
+                <div id="kpiEpeDelta" class="m-sub mono">Violations: —</div>
+              </div>
+              <div class="metric-cell">
+                <div class="m-lbl">L2 Pattern Error</div>
+                <div id="kpiL2" class="m-val mono">—</div>
+                <div id="kpiL2Delta" class="m-sub mono">% target area</div>
+              </div>
+              <div class="metric-cell">
+                <div class="m-lbl">PVBand (Focus/Dose)</div>
+                <div id="kpiPvb" class="m-val mono">—</div>
+                <div id="kpiPvbDelta" class="m-sub mono">Process window</div>
+              </div>
+              <div class="metric-cell">
+                <div class="m-lbl">Mask Shots · Time</div>
+                <div id="kpiShots" class="m-val mono">—</div>
+                <div id="kpiRuntime" class="m-sub mono">Idle</div>
+              </div>
+            </div>
+
+            <!-- 4-PANEL SILICON VIEWPORT -->
+            <div class="card viewport-card">
+              <div class="card-head" style="flex-wrap:wrap;">
+                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                  <span class="card-title">Silicon Inspection Viewport</span>
+                  <span id="viewportMeta" class="muted-xs mono">—</span>
+                  <span id="rulerReadout" class="ruler-pill mono">Drag across any gate for CD Cutline (nm)</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <button id="btnToggleDims" class="btn btn-subtle btn-xs" title="Show exact width &amp; height (nm) of every feature and OPC edit">Dimensions</button>
+                  <div class="seg-group">
+                    <button id="btnViewOpt" class="seg-item active">Optimized</button>
+                    <button id="btnViewBase" class="seg-item">Baseline (No OPC)</button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="viewportGrid" class="four-viewport">
+                <figure class="vp-tile">
+                  <div class="vp-head"><span>01 Target</span><span class="key-chip key-target">Desired</span></div>
+                  <div class="vp-frame" data-vp="0">
+                    <img id="imgTarget" alt="Target Layout" draggable="false" />
+                    <svg class="ruler-svg" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
+                    <div id="scaleBar0" class="scale-bar mono">800 nm</div>
+                  </div>
+                </figure>
+                <figure class="vp-tile">
+                  <div class="vp-head"><span>02 Photomask</span><button id="btnAmberOpcQuick" type="button" class="key-chip key-amber" style="cursor:pointer;" title="Amber = Added OPC Chrome (Serifs, Hammerheads, SRAFs). Click to adjust live with sliders!">Amber = OPC ✎</button></div>
+                  <div class="vp-frame" data-vp="1">
+                    <img id="imgMask" alt="Photomask" draggable="false" />
+                    <svg class="ruler-svg" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
+                    <div id="scaleBar1" class="scale-bar mono">800 nm</div>
+                  </div>
+                </figure>
+                <figure class="vp-tile">
+                  <div class="vp-head"><span>03 Wafer Resist</span><span class="key-chip key-green">Printed</span></div>
+                  <div class="vp-frame" data-vp="2">
+                    <img id="imgWafer" alt="Simulated Wafer Print" draggable="false" />
+                    <svg class="ruler-svg" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
+                  </div>
+                </figure>
+                <figure class="vp-tile">
+                  <div class="vp-head"><span>04 Error &amp; PVBand</span><span class="key-chip key-red">Red = Pullback</span></div>
+                  <div class="vp-frame" data-vp="3">
+                    <img id="imgError" alt="Error and PVBand Map" draggable="false" />
+                    <svg class="ruler-svg" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
+                  </div>
+                </figure>
+              </div>
+
+              <!-- REAL SEMICONDUCTOR CD CUTLINE METROLOGY PANEL (1D AERIAL PROFILE + TARGET vs WAFER CD) -->
+              <div id="cutlinePanel" class="dims-panel hidden">
+                <div class="dims-head">
+                  <span class="mono" style="font-weight:600;color:var(--accent);">CD CUTLINE METROLOGY GAUGE (SYNOPSYS / GENISYS STYLE)</span>
+                  <div style="display:flex;align-items:center;gap:10px;">
+                    <span id="cutlineStats" class="mono muted-xs">—</span>
+                    <button id="btnCloseCutline" class="text-btn" type="button">Clear</button>
+                  </div>
+                </div>
+                <svg id="cutlineSvg" viewBox="0 0 840 105" preserveAspectRatio="none" style="width:100%;height:105px;display:block;background:#070709;border:1px solid var(--border);border-radius:5px;"></svg>
+              </div>
+
+              <!-- EXACT PART LENGTHS & OPC DIMENSIONS TABLE -->
+              <div id="dimsPanel" class="dims-panel hidden">
+                <div class="dims-head">
+                  <span class="mono" style="font-weight:600;color:var(--text);">EXACT MASK GEOMETRY DIMENSIONS (nm)</span>
+                  <span id="dimsSummary" class="mono muted-xs">—</span>
+                </div>
+                <div class="dims-scroll">
+                  <table class="data-table">
+                    <thead>
+                      <tr><th>Piece</th><th>Role</th><th>Width × Height (nm)</th><th>Center (x, y) nm</th><th>Area (<span style="text-transform:none;">µm²</span>)</th></tr>
+                    </thead>
+                    <tbody id="dimsTableBody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div id="hotspotStrip" class="hotspot-row">
+                <span class="muted-xs">No active simulation yet.</span>
+              </div>
+            </div>
+
+            <div class="simple-only simple-footer">
+              <span><strong>Tip:</strong> Drag across any panel to measure lengths in <code>nm</code>, click <strong>Dimensions</strong> for exact piece sizes, or click <code>405nm · NA 0.40</code> to change Exposure (Annular / Dipole).</span>
+              <div class="btn-row" style="flex-wrap:nowrap;">
+                <button id="btnFooterOvernight" class="text-btn" style="white-space:nowrap;">Overnight Batch Queue</button>
+                <span class="muted-xs">·</span>
+                <button id="btnFooterAdvanced" class="text-btn" style="white-space:nowrap;">All Advanced Tools →</button>
+              </div>
+            </div>
+
+            <!-- CONVERGENCE + DECISION TRACE SPLIT -->
+            <div class="lower-split adv-only">
+              <div class="card">
+                <div class="card-head">
+                  <span id="chartTitle" class="card-title">Convergence Curve</span>
+                  <div class="legend-inline">
+                    <span><i class="l-swatch" style="background:#e5a00d"></i>Score</span>
+                    <span><i class="l-swatch" style="background:#22b26c"></i>EPE nm</span>
+                    <span><i class="l-swatch" style="background:#4a90c2"></i>PVB %</span>
+                  </div>
+                </div>
+                <div class="chart-wrap">
+                  <svg id="convChart" viewBox="0 0 560 210" preserveAspectRatio="none"></svg>
+                </div>
+              </div>
+
+              <div class="card">
+                <div class="card-head">
+                  <span class="card-title">Agent Decision Ledger</span>
+                  <span id="traceCount" class="mono muted-xs">0 steps</span>
+                </div>
+                <div id="traceList" class="scroll-list">
+                  <div class="empty-state">Run an optimization to inspect each diagnosed failure, recipe change, and keep/revert gate.</div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <!-- ==================== VIEW 1B: BENCHMARK (S-LITHO vs OPENILT, CALIBRATION & META-TUNING) ==================== -->
+      <div id="view-compact" class="view">
+        <div class="subnav-bar">
+          <button class="subnav-btn active" data-subview="compact">S-Litho vs. OpenILT &amp; Calibration</button>
+          <button class="subnav-btn" data-subview="evolution">Policy Meta-Tuning (Evolve)</button>
+        </div>
+        <div class="page-head">
+          <div>
+            <h2>Compact Direct Run — Synopsys S-Litho vs. GitHub OpenILT</h2>
+            <p class="page-sub">Minimal workflow: pick a layout (or upload .gds / .png), choose S-Litho and/or GitHub OpenOPC/OpenILT, run them directly, and export side-by-side silicon data.</p>
+          </div>
+          <div class="btn-row">
+            <button id="btnCompactExportCsv" class="btn btn-subtle btn-sm hidden">Export CSV</button>
+            <button id="btnCompactExportJson" class="btn btn-subtle btn-sm hidden">Export JSON</button>
+          </div>
+        </div>
+
+        <section class="card" style="margin-bottom:14px;">
+          <div class="compact-controls">
+            <div>
+              <label class="field-lbl">Target Layout</label>
+              <select id="compactLayoutSelect" class="input"></select>
+            </div>
+            <div>
+              <label class="field-lbl">Or Upload Custom .GDS / .PNG</label>
+              <input id="compactQuickFile" class="input" type="file" accept=".gds,.gds2,.png,.jpg,.bmp" />
+            </div>
+            <div>
+              <label class="field-lbl">Engines to Execute</label>
+              <div class="compact-checks">
+                <label class="check-row" style="margin:0;"><input id="chkCmpSlitho" type="checkbox" checked /><span>Synopsys S-Litho</span></label>
+                <label class="check-row" style="margin:0;"><input id="chkCmpOpenilt" type="checkbox" checked /><span>GitHub OpenILT</span></label>
+                <label class="check-row" style="margin:0;"><input id="chkCmpLocal" type="checkbox" /><span>Local Optical</span></label>
+              </div>
+            </div>
+            <div style="display:flex;align-items:flex-end;gap:8px;">
+              <label class="check-row" style="margin-bottom:7px;" title="Run GitHub OpenILT on 32-thread campus server instead of laptop CPU">
+                <input id="chkCmpRemoteOpenilt" type="checkbox" checked />
+                <span>Server OpenILT (32T)</span>
+              </label>
+              <button id="btnRunCompact" class="btn btn-primary" style="white-space:nowrap;">Run &amp; Compare</button>
+            </div>
+          </div>
+          <div id="compactStatus" class="mono muted-xs" style="margin-top:8px;">Select engines and click Run &amp; Compare. Live commands stream in the Terminal drawer below.</div>
+        </section>
+
+        <div id="compactResultsGrid" class="compact-results-grid" style="margin-bottom:18px;">
+          <div class="card"><div class="empty-state">No comparison run yet. Click "Run &amp; Compare" to execute Synopsys S-Litho and GitHub OpenOPC/OpenILT side-by-side on the exact same layout.</div></div>
+        </div>
+
+        <!-- LOCAL OPTICAL VS SYNOPSYS S-LITHO CALIBRATION BENCHMARK -->
+        <section class="card">
+          <div class="card-head">
+            <div>
+              <span class="card-title">Local Optical Engine vs. Synopsys S-Litho — Physics Calibration Benchmark</span>
+              <span id="calibNote" class="muted-xs mono" style="margin-left:10px;">Measure exact accuracy &amp; speed difference between offline Abbe-Hopkins physics and real campus S-Litho</span>
+            </div>
+            <button id="btnRunCalibBench" class="btn btn-primary btn-sm">Run Local vs. S-Litho Benchmark</button>
+          </div>
+          <div id="calibSummaryRow" class="policy-grid hidden" style="margin-bottom:12px;"></div>
+          <div id="calibResultsWrap">
+            <div class="empty-state">Click "Run Local vs. S-Litho Benchmark" to compare the exact same masks on Local Optical vs. Synopsys S-Litho (shows Wafer IoU %, EPE Δ nm, L2 Δ %, and speedup ratio).</div>
+          </div>
+        </section>
+      </div>
+
+      <!-- ==================== VIEW 1C: OVERNIGHT AUTONOMOUS BATCH QUEUE ==================== -->
+      <div id="view-batch" class="view">
+        <div class="page-head">
+          <div>
+            <h2>Overnight Autonomous Batch Queue</h2>
+            <p class="page-sub">Queue dozens of masks (built-in, ICCAD 2013, or multi-file .GDS/.PNG upload), leave running all night with per-mask checkpointing &amp; license safety, and download the complete morning report + ZIP.</p>
+          </div>
+          <div id="batchMorningExports" class="btn-row hidden">
+            <a id="linkBatchReport" class="btn btn-primary btn-sm" href="#" target="_blank">Morning HTML Report</a>
+            <a id="linkBatchCsv" class="btn btn-subtle btn-sm" href="#" download>Morning CSV</a>
+            <a id="linkBatchZip" class="btn btn-subtle btn-sm" href="#" download>All Masks (.ZIP)</a>
+          </div>
+        </div>
+
+        <div class="batch-grid">
+          <section class="card">
+            <div class="card-head">
+              <span class="card-title">01 · Configure Overnight Queue</span>
+              <span id="batchExpBadge" class="mono muted-xs">Uses active Exposure Tool</span>
+            </div>
+
+            <label class="field-lbl" for="batchNameInput">Batch Run Name</label>
+            <input id="batchNameInput" class="input" value="Overnight Litho Sweep" />
+
+            <div style="margin-top:10px;">
+              <div class="card-head" style="margin-bottom:5px;">
+                <label class="field-lbl" style="margin:0;">Upload Multiple Masks at Once (.gds / .glp / .png / .bmp)</label>
+              </div>
+              <label class="dropzone" for="batchFilesInput" style="padding:10px;">
+                <input id="batchFilesInput" type="file" multiple accept=".gds,.gds2,.glp,.png,.jpg,.jpeg,.bmp" />
+                <span id="batchUploadLabel" class="dropzone-label">Click to select multiple mask files from disk</span>
+                <span class="muted-xs">Auto-parses &amp; adds all uploaded files straight to the queue</span>
+              </label>
+            </div>
+
+            <div style="margin-top:10px;">
+              <div class="card-head" style="margin-bottom:6px;">
+                <span class="field-lbl" style="margin:0;">Masks in Queue (<span id="batchSelCount" class="mono">0</span> selected)</span>
+                <div class="btn-row" style="gap:6px;">
+                  <button type="button" id="btnBatchSelBuiltins" class="text-btn">Built-ins</button>
+                  <button type="button" id="btnBatchSelIccad" class="text-btn">+10 ICCAD</button>
+                  <button type="button" id="btnBatchSelAll" class="text-btn">All</button>
+                  <button type="button" id="btnBatchSelNone" class="text-btn">Clear</button>
+                </div>
+              </div>
+              <div id="batchMaskChecklist" class="batch-checklist"></div>
+            </div>
+
+            <div style="margin-top:10px;">
+              <label class="field-lbl">Solvers to Run Per Mask</label>
+              <div class="compact-checks">
+                <label class="check-row" style="margin:0;"><input type="checkbox" class="batch-solver-chk" value="agentic_opc" checked /><span>Agentic OPC</span></label>
+                <label class="check-row" style="margin:0;"><input type="checkbox" class="batch-solver-chk" value="smo_gwo" /><span>Joint SMO (Source+Mask)</span></label>
+                <label class="check-row" style="margin:0;"><input type="checkbox" class="batch-solver-chk" value="gwo_opc" /><span>Mirjalili GWO</span></label>
+                <label class="check-row" style="margin:0;"><input type="checkbox" class="batch-solver-chk" value="gradient_ilt" /><span>Gradient ILT</span></label>
+                <label class="check-row" style="margin:0;"><input type="checkbox" class="batch-solver-chk" value="openilt_github" /><span>GitHub OpenILT</span></label>
+              </div>
+            </div>
+
+            <div class="form-grid-2" style="margin-top:10px;">
+              <div>
+                <label class="field-lbl">Execution Mode</label>
+                <select id="batchEngineSelect" class="input">
+                  <option value="local">This Laptop · Local Optical (Offline)</option>
+                  <option value="slitho">This Laptop → Campus S-Litho (SSH)</option>
+                  <option value="remote_detached">Detached on Campus Linux Server (Close Laptop!)</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-lbl">Iterations / Mask</label>
+                <input id="batchItersInput" class="input mono" type="number" min="2" max="25" value="4" />
+              </div>
+              <div>
+                <label class="field-lbl">Max Time Budget (Hours)</label>
+                <input id="batchHoursInput" class="input mono" type="number" step="0.5" min="0.1" max="48" value="8" />
+              </div>
+              <div style="display:flex;flex-direction:column;justify-content:flex-end;gap:4px;">
+                <label class="check-row" style="margin:0;">
+                  <input id="batchUsePlaybook" type="checkbox" checked />
+                  <span>Learn playbook across masks</span>
+                </label>
+                <label class="check-row" style="margin:0;" title="Each mask automatically gets its own optimal Wavelength, NA &amp; Illumination (Rayleigh + Orientation)">
+                  <input id="batchAutoExposure" type="checkbox" checked />
+                  <span>Auto-Match Exposure per mask</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="btn-row" style="margin-top:12px;">
+              <button id="btnBatchStart" class="btn btn-primary" style="flex:1;">Start Overnight Batch</button>
+              <button id="btnBatchPause" class="btn btn-subtle hidden">Pause</button>
+              <button id="btnBatchResume" class="btn btn-primary hidden">Resume</button>
+              <button id="btnBatchStop" class="btn btn-subtle hidden">Stop Safely</button>
+            </div>
+            <div id="batchFormMsg" class="mono muted-xs" style="margin-top:8px;">Checkpoints every mask to disk automatically. Safe to leave overnight.</div>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <div>
+                <span class="card-title">02 · Live Progress &amp; Morning Results</span>
+                <span id="batchActiveTag" class="mono muted-xs" style="margin-left:8px;">Idle</span>
+              </div>
+              <span id="batchEtaLabel" class="mono muted-xs">—</span>
+            </div>
+
+            <div class="prog-track" style="margin-bottom:10px;">
+              <div id="batchProgBar" class="prog-fill" style="width:0%;"></div>
+            </div>
+
+            <div class="dims-scroll" style="max-height:330px;margin-bottom:14px;">
+              <table class="data-table">
+                <thead>
+                  <tr><th>#</th><th>Mask</th><th>Solver</th><th>Status</th><th>Score</th><th>Gain</th><th>Mean EPE</th><th>Time</th><th>Files</th></tr>
+                </thead>
+                <tbody id="batchTableBody">
+                  <tr><td colspan="9" class="muted-xs" style="text-align:center;padding:18px;">No active overnight run. Select masks on the left and click Start Overnight Batch.</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="card-head">
+              <span class="card-title">Saved Overnight Runs Archive</span>
+              <div class="btn-row">
+                <button id="btnCheckRemoteBatches" class="text-btn">Check Campus Server Daemons</button>
+                <button id="btnRefreshBatches" class="text-btn">Refresh</button>
+              </div>
+            </div>
+            <div id="remoteBatchBox" class="hidden" style="margin-bottom:10px;"></div>
+            <div id="batchHistoryList" class="scroll-list" style="max-height:175px;">
+              <div class="empty-state">Completed or interrupted overnight runs appear here so you can inspect or resume them in the morning.</div>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <!-- ==================== VIEW 2: CUSTOM DATA & INTERACTIVE MASK STUDIO ==================== -->
+      <div id="view-data" class="view">
+        <div class="subnav-bar">
+          <button class="subnav-btn" data-subview="studio">← Back to Workbench</button>
+          <button class="subnav-btn active" data-subview="data">Import .GDS / .PNG &amp; Draw Custom Mask</button>
+        </div>
+        <div class="page-head">
+          <div>
+            <h2>Custom Data &amp; Interactive Mask Studio</h2>
+            <p class="page-sub">Import real GDSII chip files, load published ICCAD 2013 Metal-1 benchmarks, upload LithoBench / MaskOpt bitmaps, or draw custom silicon geometry directly on the grid.</p>
+          </div>
+        </div>
+
+        <section class="card" style="margin-bottom:14px;">
+          <div class="card-head">
+            <span class="card-title">Published ICCAD 2013 Metal-1 Contest Benchmarks (.glp)</span>
+            <span class="mono muted-xs">Bundled from OpenOPC/OpenILT · 1-Click Load</span>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+            <div id="iccadBtnRow" class="btn-row">
+              <span class="muted-xs mono">Loading ICCAD 2013 suite…</span>
+            </div>
+            <span id="iccadStatus" class="mono muted-xs">Click any Metal-1 benchmark clip to parse polygons, detect OPC anchors, and open in Studio.</span>
+          </div>
+        </section>
+
+        <div class="data-grid">
+          <!-- LEFT: FILE IMPORTERS (.GDS + .PNG) -->
+          <div class="stack-col">
+            <section class="card">
+              <div class="card-head">
+                <span class="card-title">Import GDSII Layout (.gds)</span>
+                <span class="mono muted-xs">Pure-Python binary parser</span>
+              </div>
+              <p class="help-copy">Supports layouts exported from Synopsys Custom Compiler, KLayout, OpenILT (<code>ICCAD2013</code>, <code>gcd_45nm.gds</code>), or AutoLitho exports.</p>
+
+              <label class="dropzone" for="gdsFileInput">
+                <input id="gdsFileInput" type="file" accept=".gds,.gds2,.gdsii" />
+                <span id="gdsFileName" class="dropzone-label">Choose a .gds file from disk</span>
+                <span class="muted-xs">Auto-centers polygons &amp; detects corners for OPC</span>
+              </label>
+
+              <div class="form-grid-2" style="margin-top:10px;">
+                <div><label class="field-lbl">Layout Name</label><input id="gdsName" class="input" placeholder="e.g. Metal1 Clip A" /></div>
+                <div><label class="field-lbl">GDS Layer (blank = auto)</label><input id="gdsLayer" class="input mono" type="number" placeholder="Auto" /></div>
+                <div><label class="field-lbl">Window Override (nm)</label><input id="gdsWindow" class="input mono" type="number" placeholder="Auto fit" /></div>
+                <div><label class="field-lbl">Wavelength / NA</label><input id="gdsOpticsNote" class="input mono" value="405 nm · NA 0.40" disabled /></div>
+              </div>
+              <button id="btnImportGds" class="btn btn-primary btn-full" style="margin-top:10px;">Import .GDS into Studio</button>
+            </section>
+
+            <section class="card">
+              <div class="card-head">
+                <span class="card-title">Import Mask / Target Image (.png, .bmp, .jpg)</span>
+                <span class="mono muted-xs">LithoBench / MaskOpt ready</span>
+              </div>
+              <p class="help-copy">Drop any black-and-white tile or layout screenshot. White pixels are treated as chrome by default (toggle Invert for dark features on white paper).</p>
+
+              <label class="dropzone" for="imgFileInput">
+                <input id="imgFileInput" type="file" accept=".png,.jpg,.jpeg,.bmp,.tif,.tiff" />
+                <span id="imgFileName" class="dropzone-label">Choose a mask image (.png / .bmp / .jpg)</span>
+                <span class="muted-xs">Automatically decomposed into S-Litho rectangles</span>
+              </label>
+
+              <div class="form-grid-2" style="margin-top:10px;">
+                <div><label class="field-lbl">Layout Name</label><input id="imgName" class="input" placeholder="e.g. LithoBench Tile 42" /></div>
+                <div><label class="field-lbl">Physical Window (nm)</label><input id="imgWindow" class="input mono" type="number" value="3200" /></div>
+                <div><label class="field-lbl">Threshold (0.1–0.9)</label><input id="imgThresh" class="input mono" type="number" step="0.05" min="0.1" max="0.9" value="0.50" /></div>
+                <div style="display:flex;align-items:flex-end;">
+                  <label class="check-row" style="margin-bottom:6px;">
+                    <input id="imgInvert" type="checkbox" />
+                    <span>Invert polarity (dark=chrome)</span>
+                  </label>
+                </div>
+              </div>
+              <button id="btnImportImg" class="btn btn-primary btn-full" style="margin-top:10px;">Import Image into Studio</button>
+            </section>
+          </div>
+
+          <!-- RIGHT: INTERACTIVE MASK DRAWING CANVAS -->
+          <section class="card canvas-card">
+            <div class="card-head">
+              <div>
+                <span class="card-title">Interactive Custom Mask Editor</span>
+                <span id="canvasCoords" class="mono muted-xs" style="margin-left:10px;">Click and drag to draw shapes</span>
+              </div>
+              <div class="seg-group">
+                <button id="toolChrome" class="seg-item active">Chrome (+1)</button>
+                <button id="toolCutout" class="seg-item">Cutout (−1)</button>
+              </div>
+            </div>
+
+            <div class="canvas-stage">
+              <canvas id="maskCanvas" width="448" height="448"></canvas>
+            </div>
+
+            <div class="canvas-toolbar">
+              <input id="drawLayoutName" class="input" style="max-width:220px;" value="Custom Drawn Layout" placeholder="Layout name" />
+              <label class="mono muted-xs">Win (nm): <input id="drawWindowNm" class="input mono" style="width:82px;display:inline-block;" type="number" value="3200" step="200" /></label>
+              <button id="btnCanvasUndo" class="btn btn-subtle btn-sm">Undo</button>
+              <button id="btnCanvasClear" class="btn btn-subtle btn-sm">Clear</button>
+              <button id="btnCanvasCreate" class="btn btn-primary btn-sm" style="margin-left:auto;">Create Layout &amp; Simulate</button>
+            </div>
+            <div id="canvasShapeSummary" class="mono muted-xs" style="margin-top:8px;">0 shapes drawn · Grid snap: 40 nm</div>
+          </section>
+        </div>
+      </div>
+
+      <!-- ==================== VIEW 3: MULTI-USER SERVER SSH MANAGER ==================== -->
+      <div id="view-ssh" class="view">
+        <div class="subnav-bar">
+          <button class="subnav-btn active" data-subview="ssh">Campus SSH Connection</button>
+          <button class="subnav-btn" data-subview="experimental">Wire Proof · Full Shell · X11 GUI</button>
+          <button class="subnav-btn" data-subview="projects">Saved Projects</button>
+        </div>
+        <div class="page-head">
+          <div>
+            <h2>Remote Campus Server (SSH Connection Manager)</h2>
+            <p class="page-sub">Any student or researcher can connect using their own Linux credentials. AutoLitho deploys the headless Synopsys S-Litho worker into your home directory automatically—no MobaXterm or terminal setup required.</p>
+          </div>
+        </div>
+
+        <div class="two-col-wide">
+          <section class="card">
+            <div class="card-head">
+              <span class="card-title">Server Credentials &amp; Bootstrap</span>
+              <span class="mono muted-xs">Passwords stay in RAM only</span>
+            </div>
+
+            <div class="form-grid-2">
+              <div>
+                <label class="field-lbl">Server Host / IP</label>
+                <input id="sshHost" class="input mono" value="" placeholder="e.g. litho-server.university.edu" />
+              </div>
+              <div>
+                <label class="field-lbl">SSH Port</label>
+                <input id="sshPort" class="input mono" type="number" value="22" />
+              </div>
+              <div>
+                <label class="field-lbl">Username (Student / Faculty ID)</label>
+                <input id="sshUser" class="input mono" value="" placeholder="e.g. your_linux_username" />
+              </div>
+              <div>
+                <label class="field-lbl">Authentication Method</label>
+                <select id="sshAuthMethod" class="input">
+                  <option value="password">Password (Any User — Recommended)</option>
+                  <option value="key">SSH Private Key File</option>
+                </select>
+              </div>
+            </div>
+
+            <div id="sshPasswordGroup" style="margin-top:10px;">
+              <label class="field-lbl">SSH Password (never saved to disk)</label>
+              <input id="sshPassword" class="input mono" type="password" placeholder="Enter your campus server password" />
+            </div>
+
+            <div id="sshKeyGroup" class="hidden" style="margin-top:10px;">
+              <label class="field-lbl">Local SSH Private Key Path</label>
+              <input id="sshKeyPath" class="input mono" placeholder="~/.ssh/id_ed25519" />
+            </div>
+
+            <div class="form-grid-2" style="margin-top:10px;">
+              <div>
+                <label class="field-lbl">S-Litho Python Path on Server</label>
+                <input id="sshSlithoPy" class="input mono" value="/opt/synopsys/slitho/Y-2026.06/bin/slitho_python3" />
+              </div>
+              <div class="form-grid-2">
+                <div>
+                  <label class="field-lbl">OMP Threads (≤8)</label>
+                  <input id="sshOmp" class="input mono" type="number" min="1" max="8" value="8" />
+                </div>
+                <div>
+                  <label class="field-lbl">Grid Res (nm)</label>
+                  <input id="sshRes" class="input mono" type="number" min="15" max="100" value="40" />
+                </div>
+              </div>
+            </div>
+
+            <div class="btn-row" style="margin-top:14px;">
+              <button id="btnSshBootstrap" class="btn btn-primary">Connect &amp; Auto-Setup Server</button>
+              <button id="btnSshTest" class="btn btn-subtle">Test Connection Only</button>
+              <button id="btnSshClearPwd" class="btn btn-subtle">Clear RAM Password</button>
+              <button id="btnKillSlitho" class="btn btn-subtle" title="Terminate any stray S-Litho processes owned by your account to free floating licenses">Release Stray Licenses</button>
+            </div>
+            <div id="sshFeedback" class="feedback-box muted-xs mono" style="margin-top:10px;">Configure credentials above and click Connect &amp; Auto-Setup Server.</div>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <span class="card-title">Live Server Telemetry &amp; .slo Templates</span>
+              <button id="btnRefreshTemplates" class="text-btn">Refresh</button>
+            </div>
+
+            <table class="data-table">
+              <tbody>
+                <tr><td class="muted-xs">Connection State</td><td id="telState" class="mono">—</td></tr>
+                <tr><td class="muted-xs">Remote Hostname</td><td id="telHost" class="mono">—</td></tr>
+                <tr><td class="muted-xs">SSH Host Fingerprint</td><td id="telFp" class="mono" style="font-size:10.5px;">—</td></tr>
+                <tr><td class="muted-xs">Logged-in Account</td><td id="telUser" class="mono">—</td></tr>
+                <tr><td class="muted-xs">CPU / Free RAM</td><td id="telHw" class="mono">—</td></tr>
+                <tr><td class="muted-xs">Synopsys S-Litho</td><td id="telSlitho" class="mono">—</td></tr>
+                <tr><td class="muted-xs">GitHub OpenILT</td><td id="telOpenilt" class="mono">—</td></tr>
+                <tr><td class="muted-xs">Worker Deployed</td><td id="telWorker" class="mono">—</td></tr>
+                <tr><td class="muted-xs">Round-Trip Latency</td><td id="telLatency" class="mono">—</td></tr>
+              </tbody>
+            </table>
+
+            <div class="card-head" style="margin-top:16px;">
+              <span class="card-title">Available Server Process Setups (.slo)</span>
+              <span id="tmplCount" class="mono muted-xs">0 found</span>
+            </div>
+            <div id="templateList" class="scroll-list" style="max-height:200px;">
+              <div class="empty-state">Connect to campus server to discover built-in and home-directory .slo process setups.</div>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <!-- ==================== VIEW 4: RECURSIVE SELF-IMPROVEMENT ==================== -->
+      <div id="view-evolution" class="view">
+        <div class="subnav-bar">
+          <button class="subnav-btn" data-subview="compact">S-Litho vs. OpenILT &amp; Calibration</button>
+          <button class="subnav-btn active" data-subview="evolution">Policy Meta-Tuning (Evolve)</button>
+        </div>
+        <div class="page-head">
+          <div>
+            <h2>Recursive Self-Improvement &amp; Playbook Memory</h2>
+            <p class="page-sub">Evaluates the optimizer policy across a benchmark suite, diagnoses aggregate failure modes, mutates policy gains, and promotes a new Champion Generation only on strict benchmark-wide improvement.</p>
+          </div>
+          <div class="btn-row">
+            <button id="btnRunSelfImprove" class="btn btn-primary">Run Evolution (+3 Generations)</button>
+            <button id="btnResetPlaybook" class="btn btn-subtle">Reset Playbook</button>
+          </div>
+        </div>
+
+        <div class="two-col-wide">
+          <section class="card">
+            <div class="card-head">
+              <span class="card-title">Generation Promotion History</span>
+              <span id="evChampTag" class="mono muted-xs">Champion Gen 0</span>
+            </div>
+            <div class="chart-wrap" style="height:200px;margin-bottom:12px;">
+              <svg id="evoChart" viewBox="0 0 560 200" preserveAspectRatio="none"></svg>
+            </div>
+            <div id="evolutionList" class="scroll-list" style="max-height:280px;">
+              <div class="empty-state">Run Evolution to plot Generation 0 → Generation N self-improvement.</div>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <span class="card-title">Active Evolved Policy &amp; Recipe Archive</span>
+            </div>
+            <div id="activePolicyBox" class="policy-grid"></div>
+            <div class="card-head" style="margin-top:14px;">
+              <span class="card-title">Learned Champion Recipes by Layout</span>
+            </div>
+            <div id="playbookView" class="scroll-list" style="max-height:310px;">
+              <div class="empty-state">Archived layout recipes will appear here automatically.</div>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <!-- ==================== VIEW 5: SAVED PROJECTS ==================== -->
+      <div id="view-projects" class="view">
+        <div class="subnav-bar">
+          <button class="subnav-btn" data-subview="ssh">Campus SSH Connection</button>
+          <button class="subnav-btn" data-subview="experimental">Wire Proof · Full Shell · X11 GUI</button>
+          <button class="subnav-btn active" data-subview="projects">Saved Projects</button>
+        </div>
+        <div class="page-head">
+          <div>
+            <h2>Saved Projects (.autolitho.json)</h2>
+            <p class="page-sub">Save complete experiments—including custom imported layouts, optics overrides, optimized OPC recipes, and convergence history—and reopen them anytime.</p>
+          </div>
+        </div>
+
+        <div class="two-col-wide">
+          <section class="card">
+            <div class="card-head"><span class="card-title">Save Current Workspace</span></div>
+            <label class="field-lbl">Project Name</label>
+            <input id="projNameInput" class="input" placeholder="e.g. H-Gate S-Litho GWO Run 1" />
+            <label class="field-lbl" style="margin-top:10px;">Engineering Notes</label>
+            <textarea id="projNotesInput" class="input" rows="3" placeholder="Optional notes on optics, resist, or experimental findings…"></textarea>
+            <button id="btnSaveProjectSubmit" class="btn btn-primary btn-full" style="margin-top:12px;">Save Workspace Snapshot</button>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <span class="card-title">Saved Workspace Archive</span>
+              <span id="projCount" class="mono muted-xs">0 projects</span>
+            </div>
+            <div id="projectList" class="scroll-list" style="max-height:380px;">
+              <div class="empty-state">No saved projects yet. Save your current workspace on the left.</div>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <!-- ==================== VIEW 6: EXPERIMENTAL LAB (GLASS-BOX PROOF, INTERACTIVE SSH PTY & PHYSICAL X11 GUI) ==================== -->
+      <div id="view-experimental" class="view">
+        <div class="subnav-bar">
+          <button class="subnav-btn" data-subview="ssh">Campus SSH Connection</button>
+          <button class="subnav-btn active" data-subview="experimental">Wire Proof · Full Shell · X11 GUI</button>
+          <button class="subnav-btn" data-subview="projects">Saved Projects</button>
+        </div>
+        <div class="page-head">
+          <div>
+            <h2>Experimental Lab — Glass-Box Server Proof &amp; Interactive Shell</h2>
+            <p class="page-sub">Verify live execution on your remote Linux Synopsys server with zero guesswork: inspect the exact outbound SSH payload, real Synopsys Linux PID and checked-out license keys, returned wafer contours, interactive Linux shell, and physical X11 GUI launch.</p>
+          </div>
+          <div class="btn-row">
+            <button id="btnRunWireProof" class="btn btn-primary">Run Live S-Litho Wire Proof</button>
+            <button id="btnLaunchPhysGui" class="btn btn-subtle">Launch Physical S-Litho GUI (X11)</button>
+          </div>
+        </div>
+
+        <div id="wireStatus" class="feedback-box mono muted-xs" style="margin-bottom:14px;">
+          Click "Run Live S-Litho Wire Proof" to dispatch the active Studio layout to Synopsys S-Litho on the campus server and inspect every byte going out and coming back.
+        </div>
+
+        <div class="wire-grid" style="margin-bottom:14px;">
+          <section class="card">
+            <div class="card-head">
+              <span class="card-title">01 Outbound SSH Payload</span>
+              <span class="mono muted-xs">App → Server</span>
+            </div>
+            <pre id="wireOutPre" class="wire-pre mono">No live campus S-Litho roundtrip captured yet.</pre>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <span class="card-title">02 Live Synopsys Binary Proof</span>
+              <span class="mono muted-xs">PID · Licenses · .slo</span>
+            </div>
+            <pre id="wireServerPre" class="wire-pre mono">Awaiting real Linux PID, SL_App_Get_Version, and checked-out Synopsys license keys…</pre>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <span class="card-title">03 Raw Returned Silicon Data</span>
+              <span class="mono muted-xs">Server → App</span>
+            </div>
+            <pre id="wireInPre" class="wire-pre mono">Awaiting real 2D aerial intensity grid and floating-point wafer contour vertices…</pre>
+          </section>
+        </div>
+
+        <div id="labLowerGrid" class="two-col-wide">
+          <section id="ptyCard" class="card">
+            <div class="card-head">
+              <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                <span id="ptyStatusDot" class="status-dot dot-muted"></span>
+                <span class="card-title">Campus Linux Shell</span>
+                <span id="ptyStatusLabel" class="mono muted-xs">Disconnected</span>
+              </div>
+              <div class="btn-row" style="flex-wrap:nowrap;flex-shrink:0;">
+                <button id="btnPtyExpand" class="btn btn-subtle btn-xs" title="Toggle Full-Size Terminal">Full Terminal</button>
+                <button id="btnPtyCtrlC" class="btn btn-subtle btn-xs mono" title="Send Ctrl+C interrupt">^C</button>
+                <button id="btnPtyConnect" class="btn btn-primary btn-xs">Connect</button>
+                <button id="btnPtyDisconnect" class="btn btn-subtle btn-xs">Disconnect</button>
+              </div>
+            </div>
+
+            <div class="btn-row" style="margin-bottom:8px;">
+              <button class="btn btn-subtle btn-xs mono" data-pty-cmd="hostname && whoami">hostname</button>
+              <button class="btn btn-subtle btn-xs mono" data-pty-cmd="ls -lh ~/autolitho/jobs/">ls ~/autolitho/jobs</button>
+              <button class="btn btn-subtle btn-xs mono" data-pty-cmd="ps -u $USER -o pid,pcpu,cmd | grep -iE 'slitho|python'">ps slitho</button>
+              <button class="btn btn-subtle btn-xs mono" data-pty-cmd="/opt/synopsys/slitho/Y-2026.06/bin/slitho -v">slitho -v</button>
+              <button class="btn btn-subtle btn-xs mono" data-pty-cmd="free -h && nproc">server hw</button>
+            </div>
+
+            <pre id="ptyOutput" class="pty-screen mono">Click "Connect Shell" (or any quick command button above) to open a real interactive bash terminal directly on your remote Linux server inside AutoLitho.</pre>
+
+            <div class="pty-input-row">
+              <span class="mono muted-xs">$</span>
+              <input id="ptyInput" class="input mono" placeholder="Type any real Linux command (e.g. ls ~/autolitho/worker) and press Enter…" />
+              <button id="btnPtySend" class="btn btn-subtle btn-sm">Send</button>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <span class="card-title">In-App AI Agent Architecture</span>
+              <span id="agentModeTag" class="mono muted-xs">Deterministic Physics Agent</span>
+            </div>
+            <p class="help-copy">
+              <strong>AutoLitho runs 100% standalone</strong>—Antigravity does not need to be open. Inside the app, the <em>Agentic AI (Closed-Loop OPC)</em> solver uses a transparent two-tier brain:
+            </p>
+            <table class="data-table" style="margin-bottom:12px;">
+              <tbody>
+                <tr><td class="muted-xs">Default (Offline)</td><td class="mono">Deterministic Physics Diagnostic Agent (inspects EPE hotspots, corner rounding, bridging &amp; PVBand → proposes targeted OPC mutations → keeps/reverts via physics)</td></tr>
+                <tr><td class="muted-xs">Optional LLM</td><td class="mono">Gemini 2.5 Flash LLM Agent (when API key is entered below, sends hotspot diagnostics to Gemini for recipe reasoning, still gated by real physics)</td></tr>
+                <tr><td class="muted-xs">Self-Improvement</td><td class="mono">Evolve tab mutates the agent's policy gains across layouts and promotes a new Champion Generation only on strict benchmark-wide gain</td></tr>
+              </tbody>
+            </table>
+
+            <label class="field-lbl" for="geminiKeyInput">Optional Gemini API Key (RAM-only, never saved to disk)</label>
+            <div style="display:flex;gap:8px;">
+              <input id="geminiKeyInput" class="input mono" type="password" placeholder="Paste AIza… key (or leave blank to stay offline)" />
+              <button id="btnSaveGeminiKey" class="btn btn-subtle btn-sm" style="white-space:nowrap;">Apply Key</button>
+            </div>
+            <div id="geminiKeyFeedback" class="feedback-box mono muted-xs" style="margin-top:8px;">Currently using offline Deterministic Physics Diagnostic Agent (zero API cost).</div>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- DOCKABLE LIVE COMMAND & ENGINE TERMINAL DRAWER -->
+  <section id="terminalDrawer" class="terminal-drawer hidden" aria-label="Live Command Terminal">
+    <div class="term-head">
+      <div class="term-title">
+        <span class="status-dot dot-ok"></span>
+        <span class="mono">LIVE ENGINE &amp; SSH TERMINAL</span>
+        <span class="muted-xs">Real-time SSH commands, Synopsys S-Litho, GitHub OpenILT &amp; Agent trace</span>
+      </div>
+      <div class="btn-row">
+        <button id="btnTermGuiCmd" class="btn btn-subtle btn-xs">Open Mask in S-Litho GUI (MobaXterm)</button>
+        <button id="btnTermKillLic" class="btn btn-subtle btn-xs">Free Stray Licenses</button>
+        <button id="btnTermExpand" class="btn btn-subtle btn-xs">Expand</button>
+        <button id="btnTermClear" class="btn btn-subtle btn-xs">Clear</button>
+        <button id="btnTermClose" class="btn btn-subtle btn-xs">Hide</button>
+      </div>
+    </div>
+    <div id="terminalBody" class="term-body mono"></div>
+  </section>
+
+  <!-- BUILT-IN ALGORITHM, GREY WOLF, MANUAL OPC & EXPOSURE EXPLAINER MODAL -->
+  <div id="guideModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Algorithms and Controls Guide">
+    <div class="modal-card">
+      <div class="card-head" style="margin-bottom:12px;">
+        <div>
+          <span class="card-title" style="color:var(--accent);">AutoLitho Studio — How the Algorithms, S-Litho &amp; Manual Knobs Work</span>
+        </div>
+        <button id="btnCloseGuide" class="btn btn-subtle btn-xs">Close</button>
+      </div>
+
+      <div class="modal-body">
+        <section class="guide-sec">
+          <h3>1. Algorithm (The Chef) vs. Physics Engine (The Judge)</h3>
+          <p class="help-copy">
+            <strong>Synopsys S-Litho</strong> and <strong>Local Optical Engine</strong> do <em>NOT</em> invent mask fixes—they are pure physics simulators (judges) that take a photomask, shine simulated UV light through it, and score how closely the printed wafer matches the target (EPE, L2, PVBand).<br/>
+            The <strong>Algorithms</strong> below are the chefs: they modify the photomask, ask S-Litho or Local Optical to grade it, and iterate until errors shrink.
+          </p>
+        </section>
+
+        <section class="guide-sec">
+          <h3>2. What Each Optimization Algorithm Actually Does</h3>
+          <table class="data-table">
+            <tbody>
+              <tr><td class="mono" style="color:var(--accent);width:190px;">Auto OPC (Agentic AI)</td><td>Inspects physical wafer failure hotspots (<code>CORNER_ROUNDING</code>, <code>LINE_END_PULLBACK</code>, <code>INNER_BRIDGING</code>, <code>CD_BIAS</code>), chooses targeted fixes on the 9 OPC knobs, simulates them, and strictly keeps or reverts every move.</td></tr>
+              <tr><td class="mono" style="color:var(--accent);">Mirjalili Grey Wolf (GWO)</td><td>Implemented directly from Seyedali Mirjalili's 2014 swarm algorithm. Each "wolf" is a candidate 9-number OPC recipe. Every wave, the 3 best masks become Alpha (α), Beta (β), and Delta (δ) leaders; all other wolves move toward them using encircling math (<em>A = 2ar₁ − a</em>, shrinking <em>a: 2 → 0</em>) and are evaluated in a single batched S-Litho call.</td></tr>
+              <tr><td class="mono" style="color:var(--accent);">Adaptive Hotspot OPC</td><td>Fast greedy coordinate search over the 9 OPC parameters—ideal for quick tests with minimal S-Litho evaluations.</td></tr>
+              <tr><td class="mono" style="color:var(--accent);">Gradient ILT (Curvilinear)</td><td>Uses analytical FFT adjoint calculus to adjust <em>every single mask pixel</em> continuously (creating organic curved contours + SRAFs), with optional Campus S-Litho signoff.</td></tr>
+              <tr><td class="mono" style="color:var(--accent);">GitHub OpenOPC/OpenILT</td><td>Runs the real published PyTorch <code>OpenOPC/OpenILT</code> Hopkins kernels directly on your laptop or 32 server CPU threads.</td></tr>
+            </tbody>
+          </table>
+        </section>
+
+        <section class="guide-sec">
+          <div class="card-head" style="margin-bottom:6px;">
+            <h3 style="margin:0;">3. The 9 Physical Mask Knobs (What You Can Edit Manually)</h3>
+            <button id="btnJumpManualOpc" class="btn btn-primary btn-xs">Open Manual OPC Knobs →</button>
+          </div>
+          <div class="policy-grid">
+            <div class="pol-item"><div class="pol-k">Edge Bias (nm)</div><div class="muted-xs">Globally expands (+) or shrinks (−) main chrome edges to fix CD bias.</div></div>
+            <div class="pol-item"><div class="pol-k">Serif Size &amp; Offset</div><div class="muted-xs">Adds small chrome squares on outer 90° corners to stop corner rounding.</div></div>
+            <div class="pol-item"><div class="pol-k">Hammerhead Ext / Flare</div><div class="muted-xs">Widens &amp; lengthens line ends to cancel line-end pullback.</div></div>
+            <div class="pol-item"><div class="pol-k">Mousebite Size &amp; Off</div><div class="muted-xs">Cuts clear notches (Layer 1:0) into inner concave corners to stop bridging.</div></div>
+            <div class="pol-item"><div class="pol-k">SRAF Width &amp; Shift</div><div class="muted-xs">Adds thin sub-resolution assist bars beside features to widen focus/dose window.</div></div>
+            <div class="pol-item"><div class="pol-k">Exposure Tool</div><div class="muted-xs">Switch Conventional, Annular, Dipole, Quadrupole, Quasar, σ_in/σ_out, NA &amp; Dose.</div></div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
