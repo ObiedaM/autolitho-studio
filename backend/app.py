@@ -1257,6 +1257,11 @@ VERIFIED_CAMPUS_BASELINES: Dict[str, Dict[str, float]] = {
 }
 
 
+def _binary_edge(mask: np.ndarray) -> np.ndarray:
+    b = mask >= 0.5
+    return b & ~(np.roll(b, 1, 0) & np.roll(b, -1, 0) & np.roll(b, 1, 1) & np.roll(b, -1, 1))
+
+
 def _render_engine_diff_png(w_local: np.ndarray, w_slitho: np.ndarray, target: np.ndarray) -> str:
     h, w = target.shape
     rgb = np.full((h, w, 3), 13, dtype=np.uint8)
