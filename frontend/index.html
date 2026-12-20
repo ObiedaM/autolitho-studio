@@ -20,7 +20,7 @@
           <path d="M9 3v18M15 3v18M3 9h18M3 15h18"></path>
         </svg>
         <span class="wm-title">AutoLitho Studio</span>
-        <span class="wm-ver">6.2</span>
+        <span class="wm-ver">6.2.1</span>
       </div>
       <div class="v-sep"></div>
       <div class="seg-group" role="group" aria-label="Workspace Complexity">
@@ -429,15 +429,23 @@
                 <label class="check-row" style="margin:0;"><input id="chkCmpLocal" type="checkbox" /><span>Local Optical</span></label>
               </div>
             </div>
-            <div style="display:flex;align-items:flex-end;gap:8px;">
+            <div style="display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap;">
+              <label class="check-row" style="margin-bottom:7px;" title="Automatically pick the optimal Wavelength, NA, Immersion &amp; Illumination for this layout before running">
+                <input id="chkCmpAutoMatch" type="checkbox" checked />
+                <span>Auto-Match Exposure</span>
+              </label>
               <label class="check-row" style="margin-bottom:7px;" title="Run GitHub OpenILT on 32-thread campus server instead of laptop CPU">
                 <input id="chkCmpRemoteOpenilt" type="checkbox" checked />
                 <span>Server OpenILT (32T)</span>
               </label>
+              <button id="btnCompactAutoMatch" class="btn btn-subtle" style="white-space:nowrap;" title="Match Wavelength, NA, Immersion &amp; OAI Pupil to selected layout right now">Match Exposure</button>
               <button id="btnRunCompact" class="btn btn-primary" style="white-space:nowrap;">Run &amp; Compare</button>
             </div>
           </div>
-          <div id="compactStatus" class="mono muted-xs" style="margin-top:8px;">Select engines and click Run &amp; Compare. Live commands stream in the Terminal drawer below.</div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:8px;">
+            <div id="compactStatus" class="mono muted-xs">Select a layout &amp; engines, then click Run &amp; Compare. Live commands stream in the Terminal drawer below.</div>
+            <span id="compactExpPill" class="mono-pill" style="font-size:11px;color:var(--accent);border-color:rgba(229,160,13,0.35);">405nm · NA 0.40 · Conv</span>
+          </div>
         </section>
 
         <div id="compactResultsGrid" class="compact-results-grid" style="margin-bottom:18px;">

@@ -2,8 +2,8 @@
 
 **Open-Source Computational Lithography EDA Workbench — Automated OPC, Joint Source-Mask Optimization (SMO), Real CD Cutline Metrology, Synopsys S-Litho SSH Orchestration & Overnight Linux Batch Engine**
 
-[![Release](https://img.shields.io/badge/release-v6.2.0-e5a00d?style=flat-square)](https://github.com/ObiedaM/autolitho-studio/releases/latest)
-[![Download Windows Installer](https://img.shields.io/badge/download-Windows%20Installer%20(.exe)-e5a00d?style=flat-square)](https://github.com/ObiedaM/autolitho-studio/releases/latest/download/AutoLithoStudio_Setup_v6.2.exe)
+[![Release](https://img.shields.io/badge/release-v6.2.1-e5a00d?style=flat-square)](https://github.com/ObiedaM/autolitho-studio/releases/latest)
+[![Download Windows Installer](https://img.shields.io/badge/download-Windows%20Installer%20(.exe)-e5a00d?style=flat-square)](https://github.com/ObiedaM/autolitho-studio/releases/latest/download/AutoLithoStudio_Setup_v6.2.1.exe)
 [![License](https://img.shields.io/badge/license-MIT-22b26c?style=flat-square)](LICENSE)
 ![Python](https://img.shields.io/badge/python-3.10%2B-38bdf8?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Windows%20Desktop%20%7C%20Linux%20SSH-27272a?style=flat-square)
@@ -118,14 +118,14 @@ Every chip layout prefers a specific scanner wavelength, NA, and off-axis illumi
 ## 5. Download & Install (For Everyone)
 
 ### Option A — Windows 1-Click Installer *(Recommended — Zero Python Needed)*
-1. Download **[`AutoLithoStudio_Setup_v6.2.exe` (77.4 MB)](https://github.com/ObiedaM/autolitho-studio/releases/latest/download/AutoLithoStudio_Setup_v6.2.exe)** *(or browse all assets on the [Releases page](https://github.com/ObiedaM/autolitho-studio/releases/latest))*.
+1. Download **[`AutoLithoStudio_Setup_v6.2.1.exe` (77.4 MB)](https://github.com/ObiedaM/autolitho-studio/releases/latest/download/AutoLithoStudio_Setup_v6.2.1.exe)** *(or browse all assets on the [Releases page](https://github.com/ObiedaM/autolitho-studio/releases/latest))*.
 2. Double-click to run the Setup Wizard:
    - Installs cleanly per-user into `%LOCALAPPDATA%\Programs\AutoLithoStudio` *(no Admin/UAC prompt required)*,
    - Keeps all your own masks, projects, and overnight results isolated in `%LOCALAPPDATA%\AutoLithoStudio` so app upgrades never touch your files,
    - Adds a **Desktop Shortcut**, **Start Menu entry**, and clean **Windows Apps Uninstaller**.
 
 ### Option B — Windows Portable ZIP *(No Installation)*
-1. Download **[`AutoLithoStudio_v6.2_Windows_Portable.zip` (67.0 MB)](https://github.com/ObiedaM/autolitho-studio/releases/latest/download/AutoLithoStudio_v6.2_Windows_Portable.zip)**.
+1. Download **[`AutoLithoStudio_v6.2.1_Windows_Portable.zip` (67.0 MB)](https://github.com/ObiedaM/autolitho-studio/releases/latest/download/AutoLithoStudio_v6.2.1_Windows_Portable.zip)**.
 2. Extract anywhere and double-click **`AutoLithoStudio.exe`**.
 
 ### Option C — Run From Source *(Windows / macOS / Linux)*

@@ -25,6 +25,8 @@ from typing import Any, Dict, List
 from slitho import SLitho
 
 DEFAULT_TEMPLATE = "/opt/synopsys/slitho/Y-2026.06/examples/Firm/FIRM_Serif_Correction.slo"
+DEFAULT_TEMPLATE_248 = "/opt/synopsys/slitho/Y-2026.06/examples/Firm/start_UV113_PDB.slo"
+DEFAULT_TEMPLATE_193 = "/opt/synopsys/slitho/Y-2026.06/examples/resist_calibrator/training/optical/ptd/GDS_Kirchh_template_45nm_node.slo"
 LOCK_FILE = os.path.expanduser("~/autolitho/slitho.lock")
 
 
@@ -81,129 +83,103 @@ def _configure_layers(sl: SLitho, ch: Any) -> None:
 
 
 def _apply_exposure_settings(sl: SLitho, ch: Any, optics: Dict[str, Any]) -> Dict[str, Any]:
-    """Apply Exposure Tool settings (Wavelength, NA, Illumination Shape, Sigma, Polarization, Immersion) safely."""
+    """Apply real Synopsys S-Litho Y-2026.06 Exposure settings (Immersion, NA, OAI Pupil, Polarization)."""
     applied: Dict[str, Any] = {}
 
-    def _try_float(paths: List[str], val: Any, label: str) -> None:
+    def _try_float(paths: List[str], val: Any, label: str) -> bool:
         if val is None:
-            return
+            return False
         for p in paths:
             try:
                 sl.setValueFloat(ch, p, float(val))
                 applied[label] = {"path": p, "value": float(val)}
-                return
+                return True
             except Exception:
                 continue
+        return False
 
-    def _try_str(paths: List[str], vals: List[str], label: str) -> None:
+    def _try_int(paths: List[str], val: Any, label: str) -> bool:
+        if val is None:
+            return False
+        for p in paths:
+            try:
+                sl.setValueInt(ch, p, int(val))
+                applied[label] = {"path": p, "value": int(val)}
+                return True
+            except Exception:
+                continue
+        return False
+
+    def _try_str(paths: List[str], vals: List[str], label: str) -> bool:
         for p in paths:
             for v in vals:
                 try:
                     sl.setValue(ch, p, v)
                     applied[label] = {"path": p, "value": v}
-                    return
+                    return True
                 except Exception:
                     continue
+        return False
 
-    _try_float(["/Process/Exposure/Projection/NA"], optics.get("na"), "na")
-    _try_float(
-        ["/Process/Exposure/Wavelength", "/Process/Exposure/Illumination/Wavelength"],
-        optics.get("wavelength_nm"),
-        "wavelength_nm",
-    )
+    # 1. Enable/disable Liquid Immersion FIRST (S-Litho requires immersion n>1 BEFORE setting NA > 0.9999!)
+    req_na = float(optics["na"]) if optics.get("na") is not None else None
+    req_imm = float(optics.get("immersion_index") or 1.0)
+    need_imm = (req_imm > 1.01) or (req_na is not None and req_na > 0.98)
+    imm_active = False
+    if need_imm:
+        n_fluid = max(1.44, req_imm) if (req_na is not None and req_na > 0.98) else req_imm
+        if _try_str(["/Process/Exposure/Liquid Immersion/Enabled"], ["true"], "immersion_enabled"):
+            _try_float(["/Process/Exposure/Liquid Immersion/Refraction"], n_fluid, "immersion_index")
+            imm_active = True
+    else:
+        _try_str(["/Process/Exposure/Liquid Immersion/Enabled"], ["false"], "immersion_enabled")
 
-    imm = optics.get("immersion_index")
-    if imm is not None and float(imm) > 1.01:
-        _try_str(
-            ["/Process/Exposure/Projection/Immersion/Enabled", "/Process/Exposure/Immersion/Enabled"],
-            ["true", "True", "1"],
-            "immersion_enabled",
-        )
-        _try_float(
-            ["/Process/Exposure/Projection/Immersion/Refractive Index", "/Process/Exposure/Immersion/Refractive Index"],
-            imm,
-            "immersion_index",
-        )
+    # 2. Set Projection NA (clamp strictly inside physical limit n*0.97 so S-Litho never aborts)
+    if req_na is not None:
+        max_na = (max(1.44, req_imm) * 0.97) if imm_active else 0.95
+        safe_na = max(0.15, min(req_na, max_na))
+        _try_float(["/Process/Exposure/Projection/NA"], safe_na, "na")
 
+    # 3. Illumination Pupil (exact S-Litho Y-2026.06 Multi Shape / Annular / Circle parameter tree)
     stype = (optics.get("source_type") or "").lower().strip()
-    if stype:
-        shape_map = {
-            "conventional": ["Circular", "Conventional", "TopHat"],
-            "annular": ["Annular"],
-            "dipole_x": ["Dipole", "DipoleX", "Dipole X"],
-            "dipole_y": ["Dipole", "DipoleY", "Dipole Y"],
-            "quadrupole": ["Quadrupole"],
-            "quasar": ["Quasar", "Quadrupole"],
-        }
-        _try_str(
-            [
-                "/Process/Exposure/Illumination/Source/Type",
-                "/Process/Exposure/Illumination/Source Shape",
-                "/Process/Exposure/Illumination/Type",
-            ],
-            shape_map.get(stype, ["Circular"]),
-            "source_type",
-        )
-        _try_float(
-            [
-                "/Process/Exposure/Illumination/Source/Sigma",
-                "/Process/Exposure/Illumination/Source/Sigma Outer",
-                "/Process/Exposure/Illumination/Source/Outer Sigma",
-                "/Process/Exposure/Illumination/Sigma",
-                "/Process/Exposure/Illumination/SigmaOuter",
-            ],
-            optics.get("sigma_outer"),
-            "sigma_outer",
-        )
-        if stype != "conventional":
-            _try_float(
-                [
-                    "/Process/Exposure/Illumination/Source/Sigma Inner",
-                    "/Process/Exposure/Illumination/Source/Inner Sigma",
-                    "/Process/Exposure/Illumination/SigmaInner",
-                ],
-                optics.get("sigma_inner"),
-                "sigma_inner",
-            )
-        if stype in ("dipole_x", "dipole_y", "quadrupole", "quasar"):
-            _try_float(
-                [
-                    "/Process/Exposure/Illumination/Source/Opening Angle",
-                    "/Process/Exposure/Illumination/Source/Pole Angle",
-                ],
-                optics.get("pole_angle_deg"),
-                "pole_angle_deg",
-            )
-            rot = float(optics.get("source_rotation_deg", 0.0) or 0.0)
-            if stype == "dipole_y":
-                rot += 90.0
-            elif stype == "quasar":
-                rot += 45.0
-            _try_float(
-                [
-                    "/Process/Exposure/Illumination/Source/Rotation",
-                    "/Process/Exposure/Illumination/Source/Orientation",
-                ],
-                rot,
-                "source_rotation_deg",
-            )
+    s_out = float(optics.get("sigma_outer") or 0.85)
+    s_in = float(optics.get("sigma_inner") or 0.50)
+    s_out = max(0.15, min(s_out, 0.98))
+    s_in = max(0.05, min(s_in, s_out - 0.05))
+    pole_ang = max(10.0, min(float(optics.get("pole_angle_deg") or 35.0), 80.0))
+    rot_extra = float(optics.get("source_rotation_deg") or 0.0)
 
+    if stype == "conventional":
+        _try_str(["/Process/Exposure/Illumination/Pupil/Shape"], ["Circle"], "source_type")
+        _try_float(["/Process/Exposure/Illumination/Pupil/Coherence"], s_out, "sigma_outer")
+    elif stype == "annular":
+        if _try_str(["/Process/Exposure/Illumination/Pupil/Shape"], ["Annular"], "source_type"):
+            _try_float(["/Process/Exposure/Illumination/Pupil/Center Radius"], 0.5 * (s_in + s_out), "sigma_center")
+            _try_float(["/Process/Exposure/Illumination/Pupil/Width"], max(0.05, s_out - s_in), "sigma_width")
+    elif stype in ("dipole_x", "dipole_y", "quadrupole", "quasar"):
+        n_seg = 2 if stype in ("dipole_x", "dipole_y") else 4
+        rot = rot_extra
+        if stype == "dipole_y":
+            rot += 90.0
+        elif stype == "quasar":
+            rot += 45.0
+        _try_str(["/Process/Exposure/Illumination/Pupil/Shape"], ["Multi Shape"], "source_type")
+        _try_int(["/Process/Exposure/Illumination/Pupil/Number Of Elements"], 1, "pupil_elements")
+        _try_str(["/Process/Exposure/Illumination/Pupil/Element:0/Enabled"], ["true"], "el0_enabled")
+        _try_str(["/Process/Exposure/Illumination/Pupil/Element:0/Shape"], ["Multisegment"], "el0_shape")
+        _try_int(["/Process/Exposure/Illumination/Pupil/Element:0/Number Of Segments"], n_seg, "segments")
+        _try_float(["/Process/Exposure/Illumination/Pupil/Element:0/Inner Radius"], s_in, "sigma_inner")
+        _try_float(["/Process/Exposure/Illumination/Pupil/Element:0/Outer Radius"], s_out, "sigma_outer")
+        _try_float(["/Process/Exposure/Illumination/Pupil/Element:0/Angle"], pole_ang, "pole_angle_deg")
+        _try_float(["/Process/Exposure/Illumination/Pupil/Element:0/Rotation Angle"], rot % 360.0, "source_rotation_deg")
+
+    # 4. Polarization (exact S-Litho Y-2026.06 Polarization paths)
     pol = (optics.get("polarization") or "").lower().strip()
-    if pol:
-        pol_map = {
-            "unpolarized": ["Unpolarized", "unpolarized"],
-            "te": ["TE", "Linear TE", "X"],
-            "tm": ["TM", "Linear TM", "Y"],
-            "azimuthal": ["Azimuthal", "Tangential"],
-        }
-        _try_str(
-            [
-                "/Process/Exposure/Illumination/Polarization/Type",
-                "/Process/Exposure/Illumination/Polarization",
-            ],
-            pol_map.get(pol, ["Unpolarized"]),
-            "polarization",
-        )
+    if pol == "unpolarized":
+        _try_str(["/Process/Exposure/Illumination/Polarization/Enabled"], ["false"], "polarization")
+    elif pol in ("te", "azimuthal", "tm"):
+        if _try_str(["/Process/Exposure/Illumination/Polarization/Enabled"], ["true"], "polarization"):
+            _try_str(["/Process/Exposure/Illumination/Polarization/Type"], ["Sector", "Linear"], "polarization_type")
 
     return applied
 
@@ -227,8 +203,12 @@ def _load_candidate_mask(
         h_um = h_nm / 1000.0
         pol = int(r.get("polarity", 1))
         layer = "0:0" if pol > 0 else "1:0"
-        sl.layoutAddRectangle(ch, "Exposure/Mask", layer, f"r{idx}", cx_um, cy_um, w_um, h_um)
-        added += 1
+        try:
+            sl.layoutAddRectangle(ch, "Exposure/Mask", layer, f"r{idx}", cx_um, cy_um, w_um, h_um)
+            added += 1
+        except Exception:
+            # Some templates (e.g. 193i AttPSM) only define primary layer 0:0
+            continue
 
     for pidx, p in enumerate(polygons):
         pts = p.get("points_nm") or []
@@ -246,20 +226,31 @@ def _load_candidate_mask(
     return added
 
 
+def _pick_template(requested: str | None, optics: Dict[str, Any]) -> tuple[str, bool]:
+    """Select the physically matching Synopsys resist template when no explicit custom .slo was chosen."""
+    if requested and os.path.isfile(requested):
+        return requested, False
+    wl = float(optics.get("wavelength_nm") or 405.0)
+    na = float(optics.get("na") or 0.40)
+    imm = float(optics.get("immersion_index") or 1.0)
+    if (wl <= 210.0 or na > 0.98 or imm > 1.01) and os.path.isfile(DEFAULT_TEMPLATE_193):
+        return DEFAULT_TEMPLATE_193, True
+    if (210.0 < wl <= 280.0) and os.path.isfile(DEFAULT_TEMPLATE_248):
+        return DEFAULT_TEMPLATE_248, True
+    return DEFAULT_TEMPLATE, False
+
+
 def run_job(payload: Dict[str, Any]) -> Dict[str, Any]:
     t_total = time.time()
-    template = payload.get("template_slo") or DEFAULT_TEMPLATE
-    if not os.path.isfile(template):
-        template = DEFAULT_TEMPLATE
+    optics = payload.get("optics", {})
+    template, auto_switched_resist = _pick_template(payload.get("template_slo"), optics)
 
     omp_threads = max(1, min(int(payload.get("omp_threads", 8)), 8))
-    optics = payload.get("optics", {})
     candidates = payload.get("candidates", [])
 
     dose_nom = float(optics.get("dose_nominal", 45.0))
     defocus_delta = float(optics.get("defocus_delta_nm", 250.0))
     dose_delta_pct = float(optics.get("dose_delta_pct", 8.0))
-    na_val = optics.get("na")
     window_nm = optics.get("window_nm")
     res_xy_nm = float(optics.get("resolution_xy_nm", 40.0))
 
@@ -301,12 +292,27 @@ def run_job(payload: Dict[str, Any]) -> Dict[str, Any]:
         if window_nm is not None:
             win_f = max(400.0, min(float(window_nm), 12000.0))
             try:
+                sl.setValueFloat(ch, f"/Metrology/Windows/{win}/Center/X", 0.0)
+                sl.setValueFloat(ch, f"/Metrology/Windows/{win}/Center/Y", 0.0)
                 sl.setValueFloat(ch, f"/Metrology/Windows/{win}/Width", win_f)
                 sl.setValueFloat(ch, f"/Metrology/Windows/{win}/Height", win_f)
             except Exception:
                 pass
             # Adapt spatial resolution proportionally so grid stays ~80x80 (fast + crisp)
             res_xy_nm = max(10.0, min(res_xy_nm, win_f / 64.0))
+
+        # When auto-switching to a 193i/248nm resist template, adapt default i-Line dose & DoF cleanly
+        if auto_switched_resist:
+            try:
+                tpl_dose = float(sl.getValueFloat(ch, "/Process/Exposure/Dose"))
+                if abs(dose_nom - 45.0) < 0.05 and tpl_dose > 1.0:
+                    dose_nom = tpl_dose
+            except Exception:
+                pass
+            if template == DEFAULT_TEMPLATE_193 and defocus_delta > 80.0:
+                defocus_delta = 50.0
+            elif template == DEFAULT_TEMPLATE_248 and defocus_delta > 140.0:
+                defocus_delta = 100.0
 
         try:
             sl.setValueFloat(ch, "/Resolution/X", res_xy_nm)

@@ -1382,6 +1382,12 @@ function bindEvents() {
 
   // Compact Quick-Run View
   if ($("btnRunCompact")) $("btnRunCompact").onclick = runCompactCompare;
+  if ($("btnCompactAutoMatch")) $("btnCompactAutoMatch").onclick = () => autoMatchExposureInBench(true);
+  if ($("compactLayoutSelect")) {
+    $("compactLayoutSelect").onchange = () => {
+      if ($("chkCmpAutoMatch")?.checked) autoMatchExposureInBench(false);
+    };
+  }
   if ($("btnCompactExportJson")) $("btnCompactExportJson").onclick = () => exportCompactData("json");
   if ($("btnCompactExportCsv")) $("btnCompactExportCsv").onclick = () => exportCompactData("csv");
 
@@ -1563,6 +1569,29 @@ function populateCompactLayoutSelect() {
   if (prev) sel.value = prev;
 }
 
+async function autoMatchExposureInBench(explicitClick = true) {
+  const layoutId = $("compactLayoutSelect")?.value || state.selectedLayoutId;
+  if (!layoutId) return null;
+  try {
+    const res = await apiFetch("/api/exposure/recommend", {
+      method: "POST",
+      body: JSON.stringify({ layout_id: layoutId }),
+    });
+    const rec = res.recommendation;
+    applyExposureValues(rec);
+    if ($("expReasonText")) $("expReasonText").textContent = `Recommended: ${rec.reason}`;
+    if ($("compactStatus") && explicitClick) {
+      $("compactStatus").textContent = `Auto-Matched Exposure: ${rec.reason}`;
+    }
+    return rec;
+  } catch (err) {
+    if ($("compactStatus") && explicitClick) {
+      $("compactStatus").textContent = `Auto-Match error: ${err.message}`;
+    }
+    return null;
+  }
+}
+
 async function runCompactCompare() {
   let layoutId = $("compactLayoutSelect").value || state.selectedLayoutId;
   const quickFile = $("compactQuickFile").files?.[0];
@@ -1570,15 +1599,17 @@ async function runCompactCompare() {
   const runOpenilt = $("chkCmpOpenilt").checked;
   const runLocal = $("chkCmpLocal").checked;
   const remoteOpenilt = $("chkCmpRemoteOpenilt").checked;
+  const autoMatch = Boolean($("chkCmpAutoMatch")?.checked);
 
   if (!runSlitho && !runOpenilt && !runLocal) {
     $("compactStatus").textContent = "Select at least one engine to run.";
     return;
   }
 
-  toggleTerminal(true);
   $("btnRunCompact").disabled = true;
-  $("compactStatus").textContent = "Executing selected engines… Watch live SSH, S-Litho, and GitHub OpenILT output in the Terminal below.";
+  $("btnRunCompact").textContent = "Running…";
+  $("compactStatus").textContent = "Executing selected engines… Live trace streams in the Terminal drawer.";
+  $("compactResultsGrid").innerHTML = `<div class="card loading-pulse"><div class="empty-state">Running selected lithography engines… (Local ~0.5s · OpenILT ~3s · Campus S-Litho ~8–25s)</div></div>`;
 
   try {
     // If user dropped a file directly in Compact view, import it automatically first!
@@ -1596,6 +1627,14 @@ async function runCompactCompare() {
       $("compactLayoutSelect").value = layoutId;
       renderLayoutList();
       $("compactQuickFile").value = "";
+    }
+
+    // Auto-match exposure (wavelength, NA, immersion, OAI pupil) to this layout before running!
+    if (autoMatch) {
+      const rec = await autoMatchExposureInBench(false);
+      if (rec) {
+        $("compactStatus").textContent = `Matched ${rec.wavelength_nm}nm NA ${Number(rec.na).toFixed(2)} ${rec.source_type} — executing selected engines…`;
+      }
     }
 
     const data = await apiFetch("/api/compact/run", {
@@ -1620,6 +1659,7 @@ async function runCompactCompare() {
     $("compactStatus").textContent = `Comparison error: ${err.message}`;
   } finally {
     $("btnRunCompact").disabled = false;
+    $("btnRunCompact").textContent = "Run & Compare";
   }
 }
 
@@ -2187,8 +2227,13 @@ function refreshExposureLabels() {
   };
   const lam = $("optWavelength")?.value || "405";
   const na = Number($("optNA")?.value || "0.4").toFixed(2);
+  const imm = Number($("optImmersion")?.value || "1.0");
+  const immTxt = imm > 1.01 ? ` · Imm ${imm.toFixed(2)}` : "";
   if ($("opticsSummaryTag")) {
     $("opticsSummaryTag").textContent = `${lam}nm · NA ${na} · ${shortMap[st] || st} ▾`;
+  }
+  if ($("compactExpPill")) {
+    $("compactExpPill").textContent = `${lam}nm · NA ${na} · ${shortMap[st] || st}${immTxt}`;
   }
   updateBatchExposureBadge();
 }
@@ -2322,6 +2367,7 @@ async function runCalibrationBenchmark() {
     sumRow.innerHTML = `
       <div class="pol-item"><div class="pol-k">Comparison Mode</div><div class="pol-v" style="font-size:12px;">${res.mode === "LIVE_CAMPUS_COMPARISON" ? "LIVE S-LITHO" : "OFFLINE REF"}</div></div>
       <div class="pol-item"><div class="pol-k">Mean EPE Difference</div><div class="pol-v">${res.summary.mean_epe_diff_nm ?? "—"} nm</div></div>
+      <div class="pol-item"><div class="pol-k">Mean Wafer IoU</div><div class="pol-v" style="color:#38bdf8;">${res.summary.mean_wafer_iou_pct != null ? res.summary.mean_wafer_iou_pct + "%" : "—"}</div></div>
       <div class="pol-item"><div class="pol-k">Local Speedup vs S-Litho</div><div class="pol-v" style="color:#22b26c;">${res.summary.mean_speedup_x ?? "—"}× faster</div></div>
     `;
     const rowsHtml = res.rows
