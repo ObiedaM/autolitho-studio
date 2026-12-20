@@ -24,9 +24,9 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 WORKER_PATH = os.path.expanduser("~/autolitho/worker/slitho_worker.py")
-SLITHO_PY = "/opt/synopsys/slitho/Y-2026.06/bin/slitho_python3"
-BEGIN_TAG = "<<<AUTOLITHO_JSON_BEGIN>>>"
-END_TAG = "<<<AUTOLITHO_JSON_END>>>"
+SLITHO_PY = sys.executable if "slitho" in sys.executable.lower() else "/opt/synopsys/slitho/Y-2026.06/bin/slitho_python3"
+BEGIN_TAG = "__AUTOLITHO_JSON_BEGIN__"
+END_TAG = "__AUTOLITHO_JSON_END__"
 
 
 def _apply_simple_opc(layout: Dict[str, Any], rec: Dict[str, float]) -> List[Dict[str, Any]]:

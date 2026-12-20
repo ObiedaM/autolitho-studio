@@ -1634,7 +1634,9 @@ def api_batch_remote_start(req: BatchStartRequest) -> Dict[str, Any]:
     }
     try:
         prof = ssh_manager.profile
-        remote_dir = f"/home/Students/{prof.username}/autolitho/batches/{batch_id}"
+        rc_h, out_h, err_h = ssh_manager.exec_command("echo $HOME", timeout=10.0, log_cmd=False)
+        home_dir = (out_h.strip().splitlines()[0] if rc_h == 0 and out_h.strip() else f"/home/{prof.username}").rstrip("/")
+        remote_dir = f"{home_dir}/autolitho/batches/{batch_id}"
         rc, _, err = ssh_manager.exec_command(f"mkdir -p {remote_dir}", timeout=10.0, log_cmd=False)
         if rc != 0:
             raise RuntimeError(f"Could not create remote batch dir: {err}")
@@ -1677,21 +1679,29 @@ def api_batch_remote_start(req: BatchStartRequest) -> Dict[str, Any]:
 def api_batch_remote_list() -> Dict[str, Any]:
     """Inspect all detached overnight batches on the remote Linux server."""
     try:
-        prof = ssh_manager.profile
-        cmd = (
-            "python3 -c \"import glob, json, os; "
-            "out = []; "
-            "for p in sorted(glob.glob(os.path.expanduser('~/autolitho/batches/*/state.json')), reverse=True)[:15]: "
-            "  d = json.load(open(p)); "
-            "  pid_f = os.path.join(os.path.dirname(p), 'daemon.pid'); "
-            "  alive = False; "
-            "  if os.path.exists(pid_f): "
-            "    try: os.kill(int(open(pid_f).read().strip()), 0); alive = True\n"
-            "    except Exception: alive = False\n"
-            "  d['daemon_alive'] = alive; out.append(d); "
-            "print(json.dumps(out))\""
+        script = (
+            "import glob, json, os\n"
+            "out = []\n"
+            "for p in sorted(glob.glob(os.path.expanduser('~/autolitho/batches/*/state.json')), reverse=True)[:15]:\n"
+            "    try:\n"
+            "        d = json.load(open(p))\n"
+            "    except Exception:\n"
+            "        continue\n"
+            "    pid_f = os.path.join(os.path.dirname(p), 'daemon.pid')\n"
+            "    alive = False\n"
+            "    if os.path.exists(pid_f):\n"
+            "        try:\n"
+            "            os.kill(int(open(pid_f).read().strip()), 0)\n"
+            "            alive = True\n"
+            "        except Exception:\n"
+            "            alive = False\n"
+            "    d['daemon_alive'] = alive\n"
+            "    out.append(d)\n"
+            "print(json.dumps(out))\n"
         )
-        rc, out, err = ssh_manager.exec_command(cmd, timeout=12.0, log_cmd=False)
+        # Prefer /usr/bin/python3 to avoid Synopsys Custom Compiler's LD_LIBRARY_PATH-dependent python3 in PATH
+        cmd = "if [ -x /usr/bin/python3 ]; then /usr/bin/python3 -; else python3 -; fi"
+        rc, out, err = ssh_manager.exec_command(cmd, stdin_data=script, timeout=12.0, log_cmd=False)
         if rc != 0:
             raise RuntimeError(err or out)
         return {"ok": True, "batches": json.loads(out.strip() or "[]")}
@@ -1703,8 +1713,7 @@ def api_batch_remote_list() -> Dict[str, Any]:
 def api_batch_remote_stop(batch_id: str) -> Dict[str, Any]:
     safe = "".join(ch for ch in batch_id if ch.isalnum() or ch in ("_", "-"))
     try:
-        prof = ssh_manager.profile
-        ssh_manager.exec_command(f"touch /home/Students/{prof.username}/autolitho/batches/{safe}/stop.flag", timeout=10.0, log_cmd=True)
+        ssh_manager.exec_command(f"touch ~/autolitho/batches/{safe}/stop.flag", timeout=10.0, log_cmd=True)
         console_bus.emit("BATCH", f"Sent clean stop.flag to detached server batch '{safe}'.", level="warn")
         return {"ok": True, "batch_id": safe}
     except Exception as exc:
