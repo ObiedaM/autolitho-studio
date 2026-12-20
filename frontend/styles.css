@@ -57,8 +57,8 @@ html, body {
 
 /* ---------------- TOP WORKSTATION BAR ---------------- */
 .topbar {
-  min-height: 46px;
-  padding: 5px 12px;
+  min-height: 44px;
+  padding: 4px 12px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   display: flex;
@@ -69,14 +69,22 @@ html, body {
   position: sticky;
   top: 0;
   z-index: 30;
-  overflow-x: auto;
+  overflow: hidden;
 }
 
 .topbar-left, .topbar-right {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   flex-shrink: 0;
+  white-space: nowrap;
+}
+.telemetry-btn {
+  max-width: 195px;
+}
+#serverStatusLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 

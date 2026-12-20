@@ -124,8 +124,13 @@ function updateTelemetryUI(info) {
   $("serverDot").className = "status-dot " + (online ? "dot-ok" : "dot-warn");
   $("slithoDot").className = "status-dot " + (online ? "dot-ok" : "dot-muted");
   $("serverStatusLabel").textContent = online
-    ? `${info.username || ""}@${info.host} (${info.cpu_cores || 64}c · ${info.latency_ms}ms)`
-    : "Off-Campus (Local Mode)";
+    ? `${info.host} · ${info.cpu_cores || 64}c`
+    : "Local Mode";
+  if ($("serverStatusBtn")) {
+    $("serverStatusBtn").title = online
+      ? `Connected: ${info.username || ""}@${info.host} (${info.cpu_cores || 64} cores · ${info.latency_ms} ms)`
+      : "Off-Campus / Local Mode — click to configure SSH Server";
+  }
 
   $("telState").textContent = online ? "CONNECTED" : (info?.error ? `DISCONNECTED (${info.error.slice(0, 60)})` : "OFFLINE");
   $("telHost").textContent = info?.host || $("sshHost").value || "—";

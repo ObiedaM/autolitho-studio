@@ -17,7 +17,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-VERSION = "6.2.1"
+VERSION = "6.2.2"
 ROOT = Path(__file__).resolve().parent.parent
 BUILD_ROOT = Path.home() / "AutoLithoStudio_Build"
 DIST_APP_DIR = BUILD_ROOT / "dist" / "AutoLithoStudio"
@@ -41,7 +41,7 @@ import zipfile
 from pathlib import Path
 
 APP_NAME = "AutoLitho Studio"
-APP_VERSION = "6.2.1"
+APP_VERSION = "6.2.2"
 PUBLISHER = "Obieda Hassouneh"
 UNINSTALL_REG_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\AutoLithoStudio"
 

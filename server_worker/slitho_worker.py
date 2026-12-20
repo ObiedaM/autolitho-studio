@@ -27,7 +27,31 @@ from slitho import SLitho
 DEFAULT_TEMPLATE = "/opt/synopsys/slitho/Y-2026.06/examples/Firm/FIRM_Serif_Correction.slo"
 DEFAULT_TEMPLATE_248 = "/opt/synopsys/slitho/Y-2026.06/examples/Firm/start_UV113_PDB.slo"
 DEFAULT_TEMPLATE_193 = "/opt/synopsys/slitho/Y-2026.06/examples/resist_calibrator/training/optical/ptd/GDS_Kirchh_template_45nm_node.slo"
-LOCK_FILE = os.path.expanduser("~/autolitho/slitho.lock")
+SHARED_LOCK_FILE = "/tmp/autolitho_slitho_global.lock"
+FALLBACK_LOCK_FILE = os.path.expanduser("~/autolitho/slitho.lock")
+
+
+def _acquire_slitho_lock() -> tuple[Any, str]:
+    """Acquire cross-user flock on /tmp/autolitho_slitho_global.lock so multiple lab users never collide on SL_ELITE."""
+    # Opening with O_CREAT|O_RDONLY + flock works across different Linux users even with RHEL 8 fs.protected_regular=1!
+    for candidate in (SHARED_LOCK_FILE, FALLBACK_LOCK_FILE):
+        try:
+            parent = os.path.dirname(candidate)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            fd_num = os.open(candidate, os.O_CREAT | os.O_RDONLY, 0o666)
+            try:
+                os.chmod(candidate, 0o666)
+            except Exception:
+                pass
+            fh = os.fdopen(fd_num, "r")
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            return fh, candidate
+        except Exception:
+            continue
+    fh = open(FALLBACK_LOCK_FILE, "w")
+    fcntl.flock(fh, fcntl.LOCK_EX)
+    return fh, FALLBACK_LOCK_FILE
 
 
 def _extract_intensity_2d(sl: SLitho, ch: Any, win: str) -> Dict[str, Any]:
@@ -254,10 +278,8 @@ def run_job(payload: Dict[str, Any]) -> Dict[str, Any]:
     window_nm = optics.get("window_nm")
     res_xy_nm = float(optics.get("resolution_xy_nm", 40.0))
 
-    os.makedirs(os.path.dirname(LOCK_FILE), exist_ok=True)
-    lock_fd = open(LOCK_FILE, "w")
     t_lock = time.time()
-    fcntl.flock(lock_fd, fcntl.LOCK_EX)
+    lock_fd, lock_path_used = _acquire_slitho_lock()
     lock_wait = time.time() - t_lock
 
     sl = SLitho()

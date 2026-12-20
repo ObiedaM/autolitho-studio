@@ -21,8 +21,19 @@ def render_html_report(run_payload: Dict[str, Any]) -> str:
     def _e(val: Any) -> str:
         return html.escape(str(val))
 
-    recipe_rows = "".join(
-        f"<tr><td>{_e(k)}</td><td class='mono'>{_e(v)}</td></tr>"
+    def _fmt_param(k: str, v: Any) -> str:
+        if k == "smo_source" and isinstance(v, dict):
+            st = str(v.get("source_type", "conventional")).upper()
+            si = v.get("sigma_inner", "")
+            so = v.get("sigma_outer", "")
+            pa = v.get("pole_angle_deg", "")
+            return f"{st} · σ {si}/{so}" + (f" · Pole {pa}°" if pa else "")
+        if isinstance(v, float):
+            return f"{v:.2f}"
+        return str(v)
+
+    param_cards = "".join(
+        f"<div class='param-cell'><div class='param-k'>{_e(k)}</div><div class='param-v mono'>{_e(_fmt_param(k, v))}</div></div>"
         for k, v in (recipe.items() if isinstance(recipe, dict) else [])
     )
 
@@ -64,7 +75,11 @@ def render_html_report(run_payload: Dict[str, Any]) -> str:
   h1 {{ font-size:24px; letter-spacing:-0.02em; }}
   h2 {{ font-size:13px; text-transform:uppercase; letter-spacing:0.06em; color:var(--a); margin-bottom:10px; }}
   .small {{ font-size:12px; color:var(--m); }}
-  .card {{ background:var(--card); border:1px solid var(--b); border-radius:8px; padding:16px; margin-bottom:16px; }}
+  .card {{ background:var(--card); border:1px solid var(--b); border-radius:8px; padding:16px; margin-bottom:14px; break-inside:avoid; page-break-inside:avoid; }}
+  .param-grid {{ display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }}
+  .param-cell {{ background:rgba(255,255,255,0.02); border:1px solid var(--b); border-radius:6px; padding:7px 10px; }}
+  .param-k {{ font-size:10.5px; color:var(--m); }}
+  .param-v {{ font-size:12.5px; font-weight:600; margin-top:2px; }}
   .kpi-row {{ display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin-bottom:16px; }}
   .kpi {{ background:var(--card); border:1px solid var(--b); border-radius:8px; padding:12px; }}
   .kpi .v {{ font-size:20px; font-weight:700; margin-top:4px; }}
@@ -82,7 +97,7 @@ def render_html_report(run_payload: Dict[str, Any]) -> str:
   .print-btn {{ background:var(--a); color:#09090b; border:none; padding:7px 14px; border-radius:6px; font-weight:700; cursor:pointer; }}
   @media print {{
     body {{ background:#ffffff; color:#111827; padding:10px; }}
-    .card, .kpi {{ background:#f9fafb; border-color:#d1d5db; }}
+    .card, .kpi, .param-cell {{ background:#f9fafb; border-color:#d1d5db; }}
     .print-btn {{ display:none; }}
   }}
 </style>
@@ -90,7 +105,7 @@ def render_html_report(run_payload: Dict[str, Any]) -> str:
 <body>
   <header>
     <div>
-      <div class="mono small" style="color:var(--a);">AUTOLITHO STUDIO v4 · COMPUTATIONAL LITHOGRAPHY REPORT</div>
+      <div class="mono small" style="color:var(--a);">AUTOLITHO STUDIO v6.2 · COMPUTATIONAL LITHOGRAPHY REPORT</div>
       <h1>{_e(lay.get('name', 'Lithography Optimization'))}</h1>
       <div class="small mono">Engine: {_e(run_payload.get('engine_name'))} · Solver: {_e(run_payload.get('optimizer'))} · Generated: {time.strftime('%Y-%m-%d %H:%M:%S')}</div>
     </div>
@@ -117,8 +132,8 @@ def render_html_report(run_payload: Dict[str, Any]) -> str:
   </section>
 
   <section class="card">
-    <h2>Winning OPC / ILT Parameters</h2>
-    <table><thead><tr><th>Parameter</th><th>Value</th></tr></thead><tbody>{recipe_rows}</tbody></table>
+    <h2>Winning OPC / SMO Parameters</h2>
+    <div class="param-grid">{param_cards}</div>
   </section>
 
   <section class="card">

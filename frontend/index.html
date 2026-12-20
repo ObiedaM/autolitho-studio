@@ -20,7 +20,7 @@
           <path d="M9 3v18M15 3v18M3 9h18M3 15h18"></path>
         </svg>
         <span class="wm-title">AutoLitho Studio</span>
-        <span class="wm-ver">6.2.1</span>
+        <span class="wm-ver">6.2.2</span>
       </div>
       <div class="v-sep"></div>
       <div class="seg-group" role="group" aria-label="Workspace Complexity">
@@ -29,9 +29,9 @@
       </div>
       <div class="v-sep"></div>
       <div class="seg-group" role="group" aria-label="Simulation Engine">
-        <button id="btnEngineLocal" class="seg-item active" data-mode="local">Local Optical</button>
-        <button id="btnEngineSlitho" class="seg-item" data-mode="slitho">
-          <span id="slithoDot" class="status-dot dot-muted"></span>Campus S-Litho
+        <button id="btnEngineLocal" class="seg-item active" data-mode="local" title="Offline Local Abbe-Hopkins Optical Engine">Local</button>
+        <button id="btnEngineSlitho" class="seg-item" data-mode="slitho" title="Live Remote Synopsys S-Litho via SSH">
+          <span id="slithoDot" class="status-dot dot-muted"></span>S-Litho
         </button>
       </div>
     </div>
@@ -39,17 +39,17 @@
     <div class="topbar-right">
       <button id="serverStatusBtn" class="telemetry-btn" title="Open Server SSH Connection Manager">
         <span id="serverDot" class="status-dot dot-muted"></span>
-        <span id="serverStatusLabel" class="mono">Checking SSH…</span>
+        <span id="serverStatusLabel" class="mono">Local Mode</span>
       </button>
       <button id="btnOpenGuide" class="btn btn-subtle btn-sm" title="How Algorithms, Grey Wolf, Manual OPC &amp; Exposure Work">? Guide</button>
-      <span id="genIndicator" class="mono-pill adv-only">Gen 0 · 0 runs</span>
-      <button id="btnToggleTerminal" class="btn btn-subtle btn-sm adv-only" title="Toggle Live SSH & Engine Command Terminal">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+      <span id="genIndicator" class="mono-pill adv-only" title="Self-improvement generation &amp; total simulations">Gen 0 · 0</span>
+      <button id="btnToggleTerminal" class="btn btn-subtle btn-sm adv-only" title="Toggle Live SSH &amp; Engine Command Terminal">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
         Terminal
       </button>
-      <button id="btnQuickSave" class="btn btn-subtle btn-sm adv-only">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
-        Save Project
+      <button id="btnQuickSave" class="btn btn-subtle btn-sm adv-only" title="Save Project Snapshot">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+        Save
       </button>
     </div>
   </header>

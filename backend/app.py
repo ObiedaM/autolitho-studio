@@ -196,7 +196,7 @@ def all_layout_summaries() -> List[Dict[str, Any]]:
     return customs + builtins
 
 
-app = FastAPI(title="AutoLitho Studio", version="6.2.1")
+app = FastAPI(title="AutoLitho Studio", version="6.2.2")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 
@@ -458,7 +458,7 @@ def api_console_stream():
 def api_health() -> Dict[str, Any]:
     return {
         "status": "ok",
-        "version": "6.2.1",
+        "version": "6.2.2",
         "local_engine": local_engine.name,
         "openilt": openilt_engine.status(),
         "gemini_api_configured": bool(get_active_gemini_key()),
