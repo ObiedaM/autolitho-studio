@@ -20,7 +20,7 @@
           <path d="M9 3v18M15 3v18M3 9h18M3 15h18"></path>
         </svg>
         <span class="wm-title">AutoLitho Studio</span>
-        <span class="wm-ver">6.2.2</span>
+        <span class="wm-ver">6.3.0</span>
       </div>
       <div class="v-sep"></div>
       <div class="seg-group" role="group" aria-label="Workspace Complexity">
@@ -120,14 +120,23 @@
                 <option value="openilt_github">GitHub OpenOPC/OpenILT (PyTorch)</option>
               </select>
 
-              <div class="field-row-2 adv-only">
-                <div>
-                  <div class="range-head"><span>Iterations</span><span id="iterVal" class="mono">4</span></div>
-                  <input id="iterSlider" type="range" min="2" max="10" value="4" />
+              <div class="adv-only" style="margin-top:8px;">
+                <div class="form-grid-2">
+                  <div>
+                    <label class="field-lbl" for="iterInput">Iterations (1 – 5000)</label>
+                    <input id="iterInput" class="input mono" type="number" min="1" max="5000" step="1" value="4" />
+                  </div>
+                  <div id="packWrap" class="hidden">
+                    <label class="field-lbl" for="packInput">Wolf Pack (4 – 32)</label>
+                    <input id="packInput" class="input mono" type="number" min="4" max="32" step="1" value="6" />
+                  </div>
                 </div>
-                <div id="packWrap" class="hidden">
-                  <div class="range-head"><span>Wolf Pack</span><span id="packVal" class="mono">6</span></div>
-                  <input id="packSlider" type="range" min="4" max="8" value="6" />
+                <div class="iter-chips" style="margin-top:5px;">
+                  <button type="button" class="chip-btn" data-iter-preset="5">5</button>
+                  <button type="button" class="chip-btn" data-iter-preset="20">20</button>
+                  <button type="button" class="chip-btn" data-iter-preset="100">100</button>
+                  <button type="button" class="chip-btn" data-iter-preset="500">500</button>
+                  <button type="button" class="chip-btn" data-iter-preset="1000">1000</button>
                 </div>
               </div>
 
@@ -141,7 +150,11 @@
                 <span>Verify final ILT mask on Campus S-Litho</span>
               </label>
 
-              <button id="btnRunOptimize" class="btn btn-primary btn-full" style="margin-top:10px;">Automate Photomask</button>
+              <div class="btn-row" style="margin-top:10px;">
+                <button id="btnRunOptimize" class="btn btn-primary" style="flex:1;">Automate Photomask</button>
+                <button id="btnStopOptimize" class="btn btn-subtle hidden" type="button" title="Stop gracefully and keep best mask found so far">Stop</button>
+              </div>
+              <button id="btnQueueSingleOvernight" class="btn btn-subtle btn-full btn-xs adv-only" type="button" style="margin-top:6px;" title="Queue ONLY this active mask for 100–5000 iterations overnight (local or detached server)">Run This Mask Overnight (100–5000 iters) →</button>
             </section>
 
             <!-- LITHOGRAPHY EXPOSURE & ILLUMINATION TOOL -->
@@ -190,41 +203,31 @@
                   <div><label class="field-lbl">Sigma Inner (σ_in)</label><input id="optSigmaIn" class="input mono" type="number" step="0.05" min="0.00" max="0.90" value="0.35" /></div>
                   <div><label class="field-lbl">Pole Angle (°)</label><input id="optPoleAngle" class="input mono" type="number" step="5" min="15" max="90" value="45" /></div>
                   <div><label class="field-lbl">Source Rot (°)</label><input id="optSourceRot" class="input mono" type="number" step="15" min="0" max="90" value="0" /></div>
-                  <div><label class="field-lbl">Wavelength (nm)</label><input id="optWavelength" class="input mono" type="number" step="1" value="405" /></div>
-                  <div><label class="field-lbl">Numerical Aperture</label><input id="optNA" class="input mono" type="number" step="0.05" min="0.1" max="1.4" value="0.40" /></div>
+                  <div><label class="field-lbl">Wavelength (10–600 nm)</label><input id="optWavelength" class="input mono" type="number" step="0.5" min="10" max="600" value="405" /></div>
+                  <div><label class="field-lbl">Numerical Aperture</label><input id="optNA" class="input mono" type="number" step="0.01" min="0.1" max="1.55" value="0.40" /></div>
                   <div><label class="field-lbl">Immersion (n)</label><input id="optImmersion" class="input mono" type="number" step="0.01" min="1.00" max="1.65" value="1.00" /></div>
-                  <div><label class="field-lbl">Dose (mJ/cm²)</label><input id="optDose" class="input mono" type="number" step="1" value="45" /></div>
-                  <div><label class="field-lbl">Defocus ± (nm)</label><input id="optDefocus" class="input mono" type="number" step="10" value="250" /></div>
+                  <div><label class="field-lbl">Dose (mJ/cm²)</label><input id="optDose" class="input mono" type="number" step="0.5" value="45" /></div>
+                  <div><label class="field-lbl">Defocus ± (nm)</label><input id="optDefocus" class="input mono" type="number" step="5" value="250" /></div>
                   <div><label class="field-lbl">Dose ± (%)</label><input id="optDoseDelta" class="input mono" type="number" step="1" min="1" max="20" value="8" /></div>
                   <div><label class="field-lbl">Window (nm)</label><input id="optWindow" class="input mono" type="number" step="100" value="3200" /></div>
                   <div><label class="field-lbl">EPE Spec (nm)</label><input id="optEpeSpec" class="input mono" type="number" step="5" value="45" /></div>
                 </div>
+                <div class="iter-chips" style="margin-top:6px;" title="Quick standard lithography wavelengths (or type any value 10–600 nm above)">
+                  <button type="button" class="chip-btn" data-wave-nm="13.5" data-wave-na="0.55" data-wave-imm="1.00">13.5 EUV</button>
+                  <button type="button" class="chip-btn" data-wave-nm="157" data-wave-na="0.85" data-wave-imm="1.00">157 F₂</button>
+                  <button type="button" class="chip-btn" data-wave-nm="193" data-wave-na="1.35" data-wave-imm="1.44">193i</button>
+                  <button type="button" class="chip-btn" data-wave-nm="248" data-wave-na="0.75" data-wave-imm="1.00">248 KrF</button>
+                  <button type="button" class="chip-btn" data-wave-nm="365" data-wave-na="0.50" data-wave-imm="1.00">365 i</button>
+                  <button type="button" class="chip-btn" data-wave-nm="405" data-wave-na="0.40" data-wave-imm="1.00">405 h</button>
+                  <button type="button" class="chip-btn" data-wave-nm="436" data-wave-na="0.35" data-wave-imm="1.00">436 g</button>
+                </div>
                 <div style="margin-top:8px;">
                   <label class="field-lbl">S-Litho Server Template (.slo)</label>
                   <select id="optTemplateSlo" class="input mono">
-                    <option value="">Default (FIRM_Serif_Correction.slo)</option>
+                    <option value="">Auto-Match (.slo by Wavelength)</option>
                   </select>
                 </div>
                 <button id="btnApplyOptics" class="btn btn-primary btn-full" style="margin-top:8px;">Apply Exposure &amp; Re-Simulate</button>
-              </details>
-            </section>
-
-            <!-- MANUAL OPC RECIPE LAB (LIVE VISUAL SLIDERS) -->
-            <section id="manualOpcCard" class="card adv-only">
-              <details id="manualOpcDetails">
-                <summary class="card-head summary-head">
-                  <span class="card-title">Manual OPC Sliders (Amber / Red)</span>
-                  <button id="btnZeroRecipe" class="text-btn" type="button">Zero</button>
-                </summary>
-                <div style="display:flex;align-items:center;justify-content:space-between;margin-top:8px;">
-                  <label class="check-row" style="margin:0;">
-                    <input id="chkLiveManual" type="checkbox" checked />
-                    <span>Live Preview as I drag (Local)</span>
-                  </label>
-                  <span class="mono muted-xs">Amber=Add · Red=Cut</span>
-                </div>
-                <div id="recipeControls" class="opc-slider-list" style="margin-top:8px;"></div>
-                <button id="btnSimManual" class="btn btn-subtle btn-full" style="margin-top:10px;">Simulate Recipe</button>
               </details>
             </section>
           </aside>
@@ -280,46 +283,73 @@
                   <span id="viewportMeta" class="muted-xs mono">—</span>
                   <span id="rulerReadout" class="ruler-pill mono">Drag across any gate for CD Cutline (nm)</span>
                 </div>
-                <div style="display:flex;align-items:center;gap:8px;">
-                  <button id="btnToggleDims" class="btn btn-subtle btn-xs" title="Show exact width &amp; height (nm) of every feature and OPC edit">Dimensions</button>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <button id="btnToggleManualOpc" class="btn btn-subtle btn-xs" type="button" title="Open docked Live Manual OPC sliders directly underneath the 4 silicon panels (zero scrolling!)">Manual OPC</button>
+                  <button id="btnToggleDims" class="btn btn-subtle btn-xs" type="button" title="Show exact width &amp; height (nm) of every feature and highlight parts on hover">Dimensions</button>
                   <div class="seg-group">
-                    <button id="btnViewOpt" class="seg-item active">Optimized</button>
-                    <button id="btnViewBase" class="seg-item">Baseline (No OPC)</button>
+                    <button id="btnViewOpt" class="seg-item active" type="button">Optimized</button>
+                    <button id="btnViewBase" class="seg-item" type="button">Baseline (No OPC)</button>
                   </div>
                 </div>
               </div>
 
               <div id="viewportGrid" class="four-viewport">
                 <figure class="vp-tile">
-                  <div class="vp-head"><span>01 Target</span><span class="key-chip key-target">Desired</span></div>
+                  <div class="vp-head"><span>01 Target</span><span class="key-chip key-target">Desired Circuit</span></div>
+                  <div class="vp-sub">Ideal blue chip pattern you want on silicon</div>
                   <div class="vp-frame" data-vp="0">
                     <img id="imgTarget" alt="Target Layout" draggable="false" />
+                    <svg id="hlSvg0" class="hl-svg" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
                     <svg class="ruler-svg" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
-                    <div id="scaleBar0" class="scale-bar mono">800 nm</div>
+                    <div id="scaleBar0" class="scale-bar mono" title="Microscope scale bar = 1/4 of the total simulation window width">800 nm</div>
                   </div>
                 </figure>
                 <figure class="vp-tile">
-                  <div class="vp-head"><span>02 Photomask</span><button id="btnAmberOpcQuick" type="button" class="key-chip key-amber" style="cursor:pointer;" title="Amber = Added OPC Chrome (Serifs, Hammerheads, SRAFs). Click to adjust live with sliders!">Amber = OPC ✎</button></div>
+                  <div class="vp-head"><span>02 Photomask</span><button id="btnAmberOpcQuick" type="button" class="key-chip key-amber" style="cursor:pointer;" title="Amber = Added OPC Chrome (Serifs, Hammerheads, SRAFs); Red = Mousebite Cutouts. Click to adjust live right below!">Amber = OPC ✎</button></div>
+                  <div class="vp-sub">Gray = base · Amber = added OPC · Red = cuts</div>
                   <div class="vp-frame" data-vp="1">
                     <img id="imgMask" alt="Photomask" draggable="false" />
+                    <svg id="hlSvg1" class="hl-svg" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
                     <svg class="ruler-svg" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
-                    <div id="scaleBar1" class="scale-bar mono">800 nm</div>
+                    <div id="scaleBar1" class="scale-bar mono" title="Microscope scale bar = 1/4 of the total simulation window width">800 nm</div>
                   </div>
                 </figure>
                 <figure class="vp-tile">
-                  <div class="vp-head"><span>03 Wafer Resist</span><span class="key-chip key-green">Printed</span></div>
+                  <div class="vp-head"><span>03 Wafer Resist</span><span class="key-chip key-green">Actual Print</span></div>
+                  <div class="vp-sub">Green = printed wafer · White line = target</div>
                   <div class="vp-frame" data-vp="2">
                     <img id="imgWafer" alt="Simulated Wafer Print" draggable="false" />
                     <svg class="ruler-svg" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
                   </div>
                 </figure>
                 <figure class="vp-tile">
-                  <div class="vp-head"><span>04 Error &amp; PVBand</span><span class="key-chip key-red">Red = Pullback</span></div>
+                  <div class="vp-head"><span>04 Error Map</span><span class="key-chip key-red">Defects</span></div>
+                  <div class="vp-sub">Red = missing · Amber = extra · Blue = drift</div>
                   <div class="vp-frame" data-vp="3">
                     <img id="imgError" alt="Error and PVBand Map" draggable="false" />
                     <svg class="ruler-svg" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
                   </div>
                 </figure>
+              </div>
+
+              <!-- DOCKED LIVE MANUAL OPC SLIDERS (DIRECTLY UNDER SILICON VIEWPORT — ZERO SCROLLING!) -->
+              <div id="manualOpcDock" class="dims-panel hidden">
+                <div class="dims-head">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <span class="mono" style="font-weight:600;color:var(--accent);">LIVE MANUAL OPC SLIDERS</span>
+                    <span id="opcSourceBadge" class="mono muted-xs">Recipe: Unmodified (0 nm)</span>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                    <label class="check-row" style="margin:0;">
+                      <input id="chkLiveManual" type="checkbox" checked />
+                      <span>Live Preview (130ms)</span>
+                    </label>
+                    <button id="btnZeroRecipe" class="text-btn" type="button">Zero All</button>
+                    <button id="btnSimManual" class="btn btn-primary btn-xs" type="button">Simulate</button>
+                    <button id="btnCloseManualDock" class="text-btn" type="button">Hide</button>
+                  </div>
+                </div>
+                <div id="recipeControls" class="opc-dock-grid"></div>
               </div>
 
               <!-- REAL SEMICONDUCTOR CD CUTLINE METROLOGY PANEL (1D AERIAL PROFILE + TARGET vs WAFER CD) -->
@@ -337,8 +367,11 @@
               <!-- EXACT PART LENGTHS & OPC DIMENSIONS TABLE -->
               <div id="dimsPanel" class="dims-panel hidden">
                 <div class="dims-head">
-                  <span class="mono" style="font-weight:600;color:var(--text);">EXACT MASK GEOMETRY DIMENSIONS (nm)</span>
-                  <span id="dimsSummary" class="mono muted-xs">—</span>
+                  <span class="mono" style="font-weight:600;color:var(--text);">EXACT MASK GEOMETRY DIMENSIONS (Hover or click a row to highlight that piece on Panels 01 &amp; 02)</span>
+                  <div style="display:flex;align-items:center;gap:10px;">
+                    <span id="dimsSummary" class="mono muted-xs">—</span>
+                    <button id="btnClearDimHighlight" class="text-btn hidden" type="button">Clear Highlight</button>
+                  </div>
                 </div>
                 <div class="dims-scroll">
                   <table class="data-table">
@@ -537,8 +570,8 @@
                 </select>
               </div>
               <div>
-                <label class="field-lbl">Iterations / Mask</label>
-                <input id="batchItersInput" class="input mono" type="number" min="2" max="25" value="4" />
+                <label class="field-lbl">Iterations / Mask (1 – 5000)</label>
+                <input id="batchItersInput" class="input mono" type="number" min="1" max="5000" value="10" />
               </div>
               <div>
                 <label class="field-lbl">Max Time Budget (Hours)</label>
@@ -1079,6 +1112,19 @@
           </div>
         </section>
       </div>
+    </div>
+  </div>
+
+  <!-- BOTTOM OFFLINE S-LITHO QUICK-SWITCH TOAST -->
+  <div id="offlineToast" class="offline-toast hidden" role="alert">
+    <div class="offline-toast-msg">
+      <span class="status-dot dot-warn"></span>
+      <span id="offlineToastText">Campus S-Litho server is disconnected. Switch to Offline Local Optical mode?</span>
+    </div>
+    <div class="btn-row" style="gap:6px;">
+      <button id="btnToastSwitchLocal" class="btn btn-primary btn-xs" type="button">Switch to Local &amp; Run</button>
+      <button id="btnToastOpenServer" class="btn btn-subtle btn-xs" type="button">Server Settings</button>
+      <button id="btnToastDismiss" class="text-btn" type="button" style="padding:0 6px;">✕</button>
     </div>
   </div>
 

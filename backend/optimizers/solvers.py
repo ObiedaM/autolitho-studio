@@ -90,6 +90,7 @@ def run_gwo_opc(
     weights: Optional[Dict[str, float]] = None,
     rng_seed: int = 42,
     on_progress: Optional[Callable[[OptimizationStep], None]] = None,
+    cancel_event: Optional[Any] = None,
 ) -> OptimizationResult:
     """Grey Wolf Optimizer (Mirjalili, 2014) driving real OPC directly on S-Litho or Local Engine.
 
@@ -191,6 +192,8 @@ def run_gwo_opc(
 
     # GWO Main Iterations
     for it in range(iterations):
+        if cancel_event is not None and cancel_event.is_set():
+            break
         # Linearly decrease a from 2 to 0 (exploration -> exploitation)
         a = 2.0 * (1.0 - (it / max(iterations, 1)))
         new_wolves = np.zeros_like(wolves)
@@ -290,6 +293,7 @@ def run_adaptive_opc(
     seed_recipe: Optional[OPCRecipe] = None,
     weights: Optional[Dict[str, float]] = None,
     on_progress: Optional[Callable[[OptimizationStep], None]] = None,
+    cancel_event: Optional[Any] = None,
 ) -> OptimizationResult:
     """Hotspot-Guided Diagnostic OPC Optimizer — fast, transparent, physics-driven."""
     t0 = time.time()
@@ -331,6 +335,8 @@ def run_adaptive_opc(
 
     step_scale = 1.0
     for it in range(iterations):
+        if cancel_event is not None and cancel_event.is_set():
+            break
         # Generate 4 targeted diagnostic candidate mutations per iteration & batch-evaluate
         cur = best_recipe.to_dict()
         cands: List[tuple[str, OPCRecipe]] = []
@@ -450,6 +456,7 @@ def run_gradient_ilt(
     curv_weight: float = 0.02,
     weights: Optional[Dict[str, float]] = None,
     on_progress: Optional[Callable[[OptimizationStep], None]] = None,
+    cancel_event: Optional[Any] = None,
 ) -> OptimizationResult:
     """OpenILT-style Continuous Differentiable Curvilinear ILT with optional Synopsys S-Litho Signoff."""
     t0 = time.time()
@@ -480,6 +487,8 @@ def run_gradient_ilt(
     total_evals = 1
 
     for s in range(1, steps + 1):
+        if cancel_event is not None and cancel_event.is_set():
+            break
         # Gradually sharpen mask binarization (continuation schedule, OpenILT best practice)
         steep = 3.5 + 4.5 * (s / steps)
         _, grad, cont_mask = local_engine.compute_ilt_gradient(
@@ -576,6 +585,7 @@ def run_smo_gwo(
     weights: Optional[Dict[str, float]] = None,
     rng_seed: int = 77,
     on_progress: Optional[Callable[[OptimizationStep], None]] = None,
+    cancel_event: Optional[Any] = None,
 ) -> OptimizationResult:
     """Joint Source-Mask Optimization (SMO) via Mirjalili Grey Wolf Optimizer (13D).
 
@@ -702,6 +712,8 @@ def run_smo_gwo(
         _emit_progress(on_progress, st_w0, best_out)
 
     for it in range(1, iterations + 1):
+        if cancel_event is not None and cancel_event.is_set():
+            break
         a = 2.0 * (1.0 - it / max(iterations + 1, 1))
         next_wolves = np.zeros_like(wolves)
         for i in range(pack_size):

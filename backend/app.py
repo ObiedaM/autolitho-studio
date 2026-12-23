@@ -196,7 +196,7 @@ def all_layout_summaries() -> List[Dict[str, Any]]:
     return customs + builtins
 
 
-app = FastAPI(title="AutoLitho Studio", version="6.2.2")
+app = FastAPI(title="AutoLitho Studio", version="6.3.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 
@@ -458,7 +458,7 @@ def api_console_stream():
 def api_health() -> Dict[str, Any]:
     return {
         "status": "ok",
-        "version": "6.2.2",
+        "version": "6.3.0",
         "local_engine": local_engine.name,
         "openilt": openilt_engine.status(),
         "gemini_api_configured": bool(get_active_gemini_key()),
@@ -898,36 +898,56 @@ def api_simulate(req: SimulateRequest) -> Dict[str, Any]:
     rects = apply_opc_recipe(layout, recipe)
     engine = _select_engine(req.engine_mode, template_slo=template_slo)
     console_bus.emit("SIM", f"Simulate '{layout.name}' on {engine.name} ({len(rects)} mask rects)")
+    has_opc = any(abs(float(v)) > 1e-6 for v in (recipe.to_dict() if recipe else {}).values())
     try:
         sim = engine.evaluate_rects(layout, rects)
+        base_sim = engine.evaluate_rects(layout, layout.rects) if (has_opc and req.engine_mode == "local") else sim
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc))
     LATEST_SIM_STATE["sim"] = sim
-    LATEST_SIM_STATE["baseline"] = sim
+    LATEST_SIM_STATE["baseline"] = base_sim
     LATEST_SIM_STATE["window_nm"] = layout.window_nm
     console_bus.emit("SIM", f"Result: Score={sim.metrics.composite_score:.2f} | EPE={sim.metrics.epe_mean_nm:.1f}nm | L2={sim.metrics.l2_pct:.2f}% | PVB={sim.metrics.pvband_pct:.1f}%", level="ok")
+    sim_panels = _render_panels(sim)
+    base_panels = _render_panels(base_sim) if base_sim is not sim else sim_panels
     return {
         "layout": layout.to_summary(),
         "engine_name": engine.name,
         "recipe": recipe.to_dict(),
         "metrics": sim.metrics.to_dict(),
-        "panels": _render_panels(sim),
+        "baseline_metrics": base_sim.metrics.to_dict(),
+        "panels": sim_panels,
+        "baseline_panels": base_panels,
         "mask_rects": [r.to_dict() for r in sim.mask_rects],
     }
 
 
-def _execute_solver(req: OptimizeRequest, layout: LayoutSpec, template_slo: Optional[str], on_progress=None) -> OptimizationResult:
+_ACTIVE_OPT_CANCEL = threading.Event()
+
+
+@app.post("/api/optimize/stop")
+def api_optimize_stop() -> Dict[str, Any]:
+    """Gracefully stop an active high-iteration optimization and return the best mask found so far."""
+    _ACTIVE_OPT_CANCEL.set()
+    console_bus.emit("AGENT", "Stop requested — finishing current step and keeping best mask found so far…", level="warn")
+    return {"ok": True}
+
+
+def _execute_solver(req: OptimizeRequest, layout: LayoutSpec, template_slo: Optional[str], on_progress=None, cancel_event=None) -> OptimizationResult:
     engine = _select_engine(req.engine_mode, template_slo=template_slo)
     prior = playbook_store.get_layout_prior(layout.id) if req.use_playbook else None
+    iters = max(1, min(int(req.iterations), 5000))
+    pack = max(4, min(int(req.pack_size), 32))
 
     if req.solver == "openilt_github":
         prefer_remote = (req.engine_mode == "slitho")
+        o_iters = max(4, min(iters * 2, 500))
         b_sim, o_sim, meta = openilt_engine.run_openilt(
-            layout, iterations=max(4, min(req.iterations * 2, 24)), prefer_remote=prefer_remote
+            layout, iterations=o_iters, prefer_remote=prefer_remote
         )
         steps_list = [
             OptimizationStep(0, "OpenILT Baseline (No ILT)", f"OpenILT L2={meta['openilt_base_l2']:.0f}, PVB={meta['openilt_base_pvb']:.0f}", True, {"mode": "openilt"}, b_sim.metrics.to_dict()),
-            OptimizationStep(1, f"GitHub OpenOPC/OpenILT ({meta['runtime_sec']}s)", f"OpenILT L2 {meta['openilt_base_l2']:.0f} -> {meta['openilt_opt_l2']:.0f}", o_sim.metrics.composite_score < b_sim.metrics.composite_score, {"mode": "openilt", "iterations": req.iterations * 2}, o_sim.metrics.to_dict()),
+            OptimizationStep(1, f"GitHub OpenOPC/OpenILT ({meta['runtime_sec']}s)", f"OpenILT L2 {meta['openilt_base_l2']:.0f} -> {meta['openilt_opt_l2']:.0f}", o_sim.metrics.composite_score < b_sim.metrics.composite_score, {"mode": "openilt", "iterations": o_iters}, o_sim.metrics.to_dict()),
         ]
         if on_progress:
             on_progress(steps_list[0], b_sim)
@@ -943,7 +963,7 @@ def _execute_solver(req: OptimizeRequest, layout: LayoutSpec, template_slo: Opti
             best=o_sim,
             best_recipe={"mode": "openilt_github", "openilt_l2_before": meta["openilt_base_l2"], "openilt_l2_after": meta["openilt_opt_l2"]},
             history=steps_list,
-            total_evals=req.iterations * 2,
+            total_evals=o_iters,
             total_sec=meta["runtime_sec"],
             improvement_pct=round(100.0 * (base_sc - o_sim.metrics.composite_score) / base_sc, 2),
             epe_reduction_pct=round(100.0 * (base_epe - o_sim.metrics.epe_mean_nm) / base_epe, 2),
@@ -951,23 +971,23 @@ def _execute_solver(req: OptimizeRequest, layout: LayoutSpec, template_slo: Opti
         )
 
     if req.solver == "smo_gwo":
-        res = run_smo_gwo(layout, engine, pack_size=max(4, min(req.pack_size, 10)), iterations=max(2, min(req.iterations, 12)), seed_recipe=prior, on_progress=on_progress)
+        res = run_smo_gwo(layout, engine, pack_size=pack, iterations=iters, seed_recipe=prior, on_progress=on_progress, cancel_event=cancel_event)
         return res
     if req.solver == "gwo_opc":
-        res = run_gwo_opc(layout, engine, pack_size=max(4, min(req.pack_size, 10)), iterations=max(2, min(req.iterations, 12)), seed_recipe=prior, on_progress=on_progress)
+        res = run_gwo_opc(layout, engine, pack_size=pack, iterations=iters, seed_recipe=prior, on_progress=on_progress, cancel_event=cancel_event)
         playbook_store.record_layout_champion(layout.id, res.best_recipe, res.best.metrics.composite_score, res.best.metrics.epe_mean_nm, res.best.metrics.l2_pct, res.best.metrics.pvband_pct, engine.name, res.total_evals)
         return res
     if req.solver == "adaptive_opc":
-        res = run_adaptive_opc(layout, engine, iterations=max(2, min(req.iterations, 12)), seed_recipe=prior, on_progress=on_progress)
+        res = run_adaptive_opc(layout, engine, iterations=iters, seed_recipe=prior, on_progress=on_progress, cancel_event=cancel_event)
         playbook_store.record_layout_champion(layout.id, res.best_recipe, res.best.metrics.composite_score, res.best.metrics.epe_mean_nm, res.best.metrics.l2_pct, res.best.metrics.pvband_pct, engine.name, res.total_evals)
         return res
     if req.solver == "gradient_ilt":
         signoff = slitho_engine if (req.slitho_signoff or req.engine_mode == "slitho") else None
         if signoff and template_slo:
             signoff.template_slo = template_slo
-        return run_gradient_ilt(layout, local_engine, signoff_engine=signoff, steps=max(20, min(req.iterations * 10, 80)), on_progress=on_progress)
+        return run_gradient_ilt(layout, local_engine, signoff_engine=signoff, steps=max(10, min(iters * 5, 5000)), on_progress=on_progress, cancel_event=cancel_event)
 
-    return litho_agent.run_agentic_loop(layout, engine, iterations=max(2, min(req.iterations, 12)), use_playbook=req.use_playbook, on_progress=on_progress)
+    return litho_agent.run_agentic_loop(layout, engine, iterations=iters, use_playbook=req.use_playbook, on_progress=on_progress, cancel_event=cancel_event)
 
 
 @app.post("/api/optimize")
@@ -996,18 +1016,25 @@ def api_optimize_stream(req: OptimizeRequest):
         raise HTTPException(status_code=404, detail=str(exc))
 
     frame_q: queue.Queue = queue.Queue()
+    _ACTIVE_OPT_CANCEL.clear()
+    png_stride = max(1, int(req.iterations) // 25)
+    step_counter = {"n": 0}
 
     def _on_progress(step: OptimizationStep, sim: Optional[SimOutput] = None) -> None:
+        step_counter["n"] += 1
+        want_png = (sim is not None) and (
+            req.iterations <= 25 or step.accepted or step_counter["n"] <= 2 or (step_counter["n"] % png_stride == 0)
+        )
         frame = {
             "type": "step",
             "step": step.to_dict(),
-            "panels": _render_panels(sim) if sim is not None else None,
+            "panels": _render_panels(sim) if want_png else None,
         }
         frame_q.put(frame)
 
     def _worker() -> None:
         try:
-            res = _execute_solver(req, layout, template_slo, on_progress=_on_progress)
+            res = _execute_solver(req, layout, template_slo, on_progress=_on_progress, cancel_event=_ACTIVE_OPT_CANCEL)
             frame_q.put({"type": "done", "result": _pack_opt_result(layout, res)})
         except Exception as exc:
             console_bus.emit("AGENT", f"Optimization error: {exc}", level="error")
@@ -1182,44 +1209,84 @@ def api_export_report(run_id: str):
 
 EXPOSURE_PRESETS: List[Dict[str, Any]] = [
     {
+        "id": "euv_high_na",
+        "name": "13.5 nm High-NA EUV (NA 0.55 · Dipole-X · Sub-2nm Node)",
+        "wavelength_nm": 13.5, "na": 0.55, "immersion_index": 1.00,
+        "source_type": "dipole_x", "sigma_outer": 0.90, "sigma_inner": 0.55,
+        "pole_angle_deg": 40.0, "source_rotation_deg": 0.0, "polarization": "te",
+        "dose_nominal": 35.0, "defocus_delta_nm": 35.0, "dose_delta_pct": 8.0,
+    },
+    {
+        "id": "euv_033",
+        "name": "13.5 nm EUV (NA 0.33 · Quasar · 7nm–3nm Node)",
+        "wavelength_nm": 13.5, "na": 0.33, "immersion_index": 1.00,
+        "source_type": "quasar", "sigma_outer": 0.88, "sigma_inner": 0.52,
+        "pole_angle_deg": 40.0, "source_rotation_deg": 0.0, "polarization": "unpolarized",
+        "dose_nominal": 35.0, "defocus_delta_nm": 50.0, "dose_delta_pct": 8.0,
+    },
+    {
+        "id": "f2_157",
+        "name": "157 nm F₂ DUV (NA 0.85 · Annular)",
+        "wavelength_nm": 157.0, "na": 0.85, "immersion_index": 1.00,
+        "source_type": "annular", "sigma_outer": 0.85, "sigma_inner": 0.55,
+        "pole_angle_deg": 45.0, "source_rotation_deg": 0.0, "polarization": "te",
+        "dose_nominal": 30.0, "defocus_delta_nm": 90.0, "dose_delta_pct": 8.0,
+    },
+    {
+        "id": "arfi_quasar",
+        "name": "193i Water Immersion (n=1.44, NA 1.35) · Quasar",
+        "wavelength_nm": 193.0, "na": 1.35, "immersion_index": 1.44,
+        "source_type": "quasar", "sigma_outer": 0.92, "sigma_inner": 0.64,
+        "pole_angle_deg": 35.0, "source_rotation_deg": 0.0, "polarization": "azimuthal",
+        "dose_nominal": 24.5, "defocus_delta_nm": 60.0, "dose_delta_pct": 8.0,
+    },
+    {
+        "id": "arf_quad",
+        "name": "193 nm ArF Dry (NA 0.93) · Quadrupole",
+        "wavelength_nm": 193.0, "na": 0.93, "immersion_index": 1.00,
+        "source_type": "quadrupole", "sigma_outer": 0.86, "sigma_inner": 0.54,
+        "pole_angle_deg": 40.0, "source_rotation_deg": 0.0, "polarization": "te",
+        "dose_nominal": 30.0, "defocus_delta_nm": 110.0, "dose_delta_pct": 8.0,
+    },
+    {
+        "id": "krf_annular",
+        "name": "248 nm KrF DUV (NA 0.75) · Annular (σ 0.50 / 0.82)",
+        "wavelength_nm": 248.0, "na": 0.75, "immersion_index": 1.00,
+        "source_type": "annular", "sigma_outer": 0.82, "sigma_inner": 0.50,
+        "pole_angle_deg": 45.0, "source_rotation_deg": 0.0, "polarization": "unpolarized",
+        "dose_nominal": 35.0, "defocus_delta_nm": 160.0, "dose_delta_pct": 8.0,
+    },
+    {
+        "id": "iline_365",
+        "name": "365 nm i-Line Mercury (NA 0.50) · Annular",
+        "wavelength_nm": 365.0, "na": 0.50, "immersion_index": 1.00,
+        "source_type": "annular", "sigma_outer": 0.78, "sigma_inner": 0.42,
+        "pole_angle_deg": 45.0, "source_rotation_deg": 0.0, "polarization": "unpolarized",
+        "dose_nominal": 45.0, "defocus_delta_nm": 220.0, "dose_delta_pct": 8.0,
+    },
+    {
         "id": "iline_firm",
-        "name": "405 nm g/h-Line Dry (Synopsys FIRM Default)",
+        "name": "405 nm h-Line Dry (NA 0.40 · Synopsys FIRM Default)",
         "wavelength_nm": 405.0, "na": 0.40, "immersion_index": 1.00,
         "source_type": "conventional", "sigma_outer": 0.65, "sigma_inner": 0.35,
         "pole_angle_deg": 45.0, "source_rotation_deg": 0.0, "polarization": "unpolarized",
         "dose_nominal": 45.0, "defocus_delta_nm": 250.0, "dose_delta_pct": 8.0,
     },
     {
-        "id": "krf_annular",
-        "name": "248 nm KrF DUV · Annular (σ 0.50 / 0.82)",
-        "wavelength_nm": 248.0, "na": 0.70, "immersion_index": 1.00,
-        "source_type": "annular", "sigma_outer": 0.82, "sigma_inner": 0.50,
-        "pole_angle_deg": 45.0, "source_rotation_deg": 0.0, "polarization": "unpolarized",
-        "dose_nominal": 45.0, "defocus_delta_nm": 180.0, "dose_delta_pct": 8.0,
-    },
-    {
-        "id": "arf_quad",
-        "name": "193 nm ArF Dry · Quadrupole (Manhattan X+Y)",
-        "wavelength_nm": 193.0, "na": 0.85, "immersion_index": 1.00,
-        "source_type": "quadrupole", "sigma_outer": 0.86, "sigma_inner": 0.54,
-        "pole_angle_deg": 40.0, "source_rotation_deg": 0.0, "polarization": "te",
-        "dose_nominal": 45.0, "defocus_delta_nm": 120.0, "dose_delta_pct": 8.0,
-    },
-    {
-        "id": "arfi_quasar",
-        "name": "193i Immersion (Water n=1.44, NA 1.35) · Quasar",
-        "wavelength_nm": 193.0, "na": 1.35, "immersion_index": 1.44,
-        "source_type": "quasar", "sigma_outer": 0.92, "sigma_inner": 0.64,
-        "pole_angle_deg": 35.0, "source_rotation_deg": 0.0, "polarization": "azimuthal",
-        "dose_nominal": 45.0, "defocus_delta_nm": 80.0, "dose_delta_pct": 8.0,
-    },
-    {
         "id": "dipole_x_dense",
-        "name": "405 nm · Dipole-X (Max Vertical Line Contrast)",
+        "name": "405 nm h-Line · Dipole-X (Max Vertical Line Contrast)",
         "wavelength_nm": 405.0, "na": 0.45, "immersion_index": 1.00,
         "source_type": "dipole_x", "sigma_outer": 0.85, "sigma_inner": 0.50,
         "pole_angle_deg": 50.0, "source_rotation_deg": 0.0, "polarization": "te",
         "dose_nominal": 45.0, "defocus_delta_nm": 250.0, "dose_delta_pct": 8.0,
+    },
+    {
+        "id": "gline_436",
+        "name": "436 nm g-Line Legacy (NA 0.35 · Conventional)",
+        "wavelength_nm": 436.0, "na": 0.35, "immersion_index": 1.00,
+        "source_type": "conventional", "sigma_outer": 0.60, "sigma_inner": 0.30,
+        "pole_angle_deg": 45.0, "source_rotation_deg": 0.0, "polarization": "unpolarized",
+        "dose_nominal": 50.0, "defocus_delta_nm": 300.0, "dose_delta_pct": 8.0,
     },
 ]
 
@@ -1627,7 +1694,7 @@ def api_batch_remote_start(req: BatchStartRequest) -> Dict[str, Any]:
     spec_doc = {
         "batch_id": batch_id,
         "name": req.name.strip() or f"Server Overnight ({len(layouts_ser)} masks)",
-        "iterations": max(2, min(int(req.iterations), 25)),
+        "iterations": max(1, min(int(req.iterations), 5000)),
         "max_hours": max(0.1, min(float(req.max_hours), 48.0)),
         "optics": opt_dict,
         "layouts": layouts_ser,
@@ -1718,6 +1785,124 @@ def api_batch_remote_stop(batch_id: str) -> Dict[str, Any]:
         return {"ok": True, "batch_id": safe}
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc))
+
+
+@app.post("/api/batch/remote/{batch_id}/pull")
+def api_batch_remote_pull(batch_id: str) -> Dict[str, Any]:
+    """Pull a detached Linux server overnight batch (state.json, summary.csv, and all *_opt.gds files) directly into the local app!"""
+    safe = "".join(ch for ch in batch_id if ch.isalnum() or ch in ("_", "-"))
+    if not safe:
+        raise HTTPException(status_code=400, detail="Invalid batch_id")
+    try:
+        rc_h, out_h, _ = ssh_manager.exec_command("echo $HOME", timeout=10.0, log_cmd=False)
+        home_dir = (out_h.strip().splitlines()[0] if rc_h == 0 and out_h.strip() else "").rstrip("/")
+        if not home_dir:
+            raise RuntimeError("Could not resolve remote $HOME directory.")
+        remote_dir = f"{home_dir}/autolitho/batches/{safe}"
+        local_dir = BATCHES_DIR / safe
+        local_dir.mkdir(parents=True, exist_ok=True)
+
+        pulled_gds: List[str] = []
+        client = ssh_manager._open_client(timeout=15.0)
+        try:
+            sftp = client.open_sftp()
+            try:
+                entries = sftp.listdir(remote_dir)
+                for fname in entries:
+                    if fname.endswith((".json", ".csv", ".gds", ".log")):
+                        rpath = f"{remote_dir}/{fname}"
+                        lpath = local_dir / fname
+                        sftp.get(rpath, str(lpath))
+                        if fname.endswith(".gds"):
+                            pulled_gds.append(fname)
+            finally:
+                sftp.close()
+        finally:
+            client.close()
+
+        state_file = local_dir / "state.json"
+        if not state_file.exists():
+            raise RuntimeError(f"state.json not found in {remote_dir}")
+        raw_st = json.loads(state_file.read_text(encoding="utf-8"))
+
+        # Normalize detached Linux daemon state into AutoLitho's native BatchManager format so Morning Report, CSV, ZIP & Inspector work identically!
+        norm_items: List[Dict[str, Any]] = []
+        for idx, it in enumerate(raw_st.get("items", [])):
+            lid = str(it.get("layout_id") or f"mask_{idx}")
+            run_id = f"{safe}_{lid}"
+            gds_src_name = Path(str(it.get("gds_path") or "")).name
+            if gds_src_name and (local_dir / gds_src_name).exists():
+                dst_gds = EXPORTS_DIR / f"{run_id}.gds"
+                dst_gds.write_bytes((local_dir / gds_src_name).read_bytes())
+            b_sc = it.get("base_epe_score")
+            o_sc = it.get("opt_epe_score")
+            gain = it.get("gain_pct")
+            norm_items.append({
+                "index": idx,
+                "layout_id": lid,
+                "layout_name": str(it.get("layout_name") or lid),
+                "solver": "gwo_opc (server)",
+                "engine_mode": "slitho",
+                "status": it.get("status", "pending"),
+                "base_score": float(b_sc) if b_sc not in ("", None) else 0.0,
+                "opt_score": float(o_sc) if o_sc not in ("", None) else 0.0,
+                "improvement_pct": float(gain) if gain not in ("", None) else 0.0,
+                "base_epe_nm": float(b_sc) if b_sc not in ("", None) else 0.0,
+                "opt_epe_nm": float(o_sc) if o_sc not in ("", None) else 0.0,
+                "epe_reduction_pct": float(gain) if gain not in ("", None) else 0.0,
+                "base_l2_pct": 0.0,
+                "opt_l2_pct": 0.0,
+                "base_pvb_pct": 0.0,
+                "opt_pvb_pct": 0.0,
+                "runtime_sec": float(it.get("runtime_sec") or 0.0),
+                "run_id": run_id if gds_src_name and (local_dir / gds_src_name).exists() else "",
+                "gds_file": gds_src_name,
+                "best_recipe": it.get("best_recipe") or {},
+                "error": it.get("error") or "",
+            })
+
+        done_cnt = sum(1 for x in norm_items if x["status"] == "done")
+        fail_cnt = sum(1 for x in norm_items if x["status"] == "failed")
+        local_batch = {
+            "batch_id": safe,
+            "name": f"[Pulled Server] {raw_st.get('name', safe)}",
+            "status": raw_st.get("status", "completed"),
+            "engine_mode": "slitho",
+            "created_at": raw_st.get("created_at", time.strftime("%Y-%m-%d %H:%M:%S")),
+            "elapsed_sec": float(raw_st.get("elapsed_sec") or 0.0),
+            "completed_count": done_cnt,
+            "failed_count": fail_cnt,
+            "total_count": len(norm_items),
+            "exposure_label": "Pulled from Detached Campus Synopsys S-Litho Daemon",
+            "pulled_from_server": True,
+            "pulled_gds_files": pulled_gds,
+            "items": norm_items,
+        }
+        batch_manager._save_state(local_batch)
+        console_bus.emit("BATCH", f"Pulled server batch '{safe}' ({done_cnt}/{len(norm_items)} masks, {len(pulled_gds)} .GDS files) into local AutoLitho!", level="ok")
+        return {"ok": True, "batch": local_batch, "pulled_gds": pulled_gds}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Failed to pull server batch '{safe}': {exc}")
+
+
+class LoadPulledGdsRequest(BaseModel):
+    gds_file: str
+    window_nm: float = 3200.0
+
+
+@app.post("/api/batch/remote/{batch_id}/load-gds")
+def api_batch_load_pulled_gds(batch_id: str, req: LoadPulledGdsRequest) -> Dict[str, Any]:
+    """Import a pulled server *_opt.gds mask directly into My Masks so the user can inspect it in Work!"""
+    safe = "".join(ch for ch in batch_id if ch.isalnum() or ch in ("_", "-"))
+    fname = Path(req.gds_file).name
+    fp = BATCHES_DIR / safe / fname
+    if not fp.exists():
+        raise HTTPException(status_code=404, detail=f"Pulled GDS '{fname}' not found — click Pull to App first.")
+    spec, meta = parse_gds_bytes(fp.read_bytes(), name=f"{fname.replace('.gds', '')} ({safe[-6:]})", window_nm=req.window_nm)
+    CUSTOM_LAYOUTS[spec.id] = spec
+    _save_custom_layouts()
+    console_bus.emit("DATA", f"Loaded pulled overnight mask '{spec.name}' into My Masks ({meta.get('rect_count', len(spec.rects))} shapes).", level="ok")
+    return {"ok": True, "layout": {**spec.to_summary(), "is_custom": True}, "layouts": all_layout_summaries()}
 
 
 @app.get("/favicon.ico")

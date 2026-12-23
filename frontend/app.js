@@ -84,6 +84,8 @@ function switchView(viewName) {
   }[viewName] || viewName;
   document.querySelectorAll(".rail-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === railGroup));
   document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${viewName}`));
+  state.activeView = viewName;
+  saveUserPrefs();
   if (viewName === "data") drawCanvas();
   if (viewName === "projects") loadProjectsList();
   if (viewName === "compact") populateCompactLayoutSelect();
@@ -103,16 +105,140 @@ function setUiMode(mode) {
     switchView("studio");
     toggleTerminal(false);
   }
+  saveUserPrefs();
 }
 
 function setEngineMode(mode) {
   state.engineMode = mode;
   $("btnEngineLocal").classList.toggle("active", mode === "local");
   $("btnEngineSlitho").classList.toggle("active", mode === "slitho");
+  saveUserPrefs();
   if (mode === "slitho" && !state.serverOnline) {
-    setBusy(false, "Campus S-Litho selected — configure or verify SSH credentials in the Server tab if offline.");
+    setBusy(false, "S-Litho selected — configure or verify SSH in Server if off-campus.");
+    showOfflineToast("S-Litho server is currently disconnected. Switch to Local Optical mode?", null);
     probeServer();
+  } else if (mode === "local") {
+    hideOfflineToast();
   }
+}
+
+let _pendingOfflineRetry = null;
+function showOfflineToast(message, retryFn = null) {
+  const t = $("offlineToast");
+  if (!t) return;
+  _pendingOfflineRetry = retryFn;
+  if ($("offlineToastText")) $("offlineToastText").textContent = message;
+  if ($("btnToastSwitchLocal")) {
+    $("btnToastSwitchLocal").textContent = retryFn ? "Switch to Local & Run" : "Switch to Local Optical";
+  }
+  t.classList.remove("hidden");
+}
+
+function hideOfflineToast() {
+  _pendingOfflineRetry = null;
+  $("offlineToast")?.classList.add("hidden");
+}
+
+const PREFS_KEY = "autolitho_prefs_v63";
+let _restoringPrefs = false;
+function saveUserPrefs() {
+  if (_restoringPrefs) return;
+  try {
+    const prefs = {
+      uiMode: state.uiMode,
+      activeView: state.activeView || "studio",
+      engineMode: state.engineMode,
+      selectedLayoutId: state.selectedLayoutId,
+      layoutTab: state.layoutTab,
+      solver: $("solverSelect")?.value || "agentic_opc",
+      iterations: $("iterInput")?.value || "4",
+      packSize: $("packInput")?.value || "6",
+      usePlaybook: Boolean($("chkPlaybook")?.checked),
+      slithoSignoff: Boolean($("chkSlithoSignoff")?.checked),
+      optics: {
+        wavelength_nm: $("optWavelength")?.value,
+        na: $("optNA")?.value,
+        immersion_index: $("optImmersion")?.value,
+        source_type: $("optSourceType")?.value,
+        sigma_outer: $("optSigmaOut")?.value,
+        sigma_inner: $("optSigmaIn")?.value,
+        pole_angle_deg: $("optPoleAngle")?.value,
+        source_rotation_deg: $("optSourceRot")?.value,
+        polarization: $("optPolarization")?.value,
+        dose_nominal: $("optDose")?.value,
+        defocus_delta_nm: $("optDefocus")?.value,
+        dose_delta_pct: $("optDoseDelta")?.value,
+        window_nm: $("optWindow")?.value,
+        epe_spec_nm: $("optEpeSpec")?.value,
+      },
+      batchIters: $("batchItersInput")?.value || "10",
+      batchHours: $("batchHoursInput")?.value || "8",
+    };
+    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+  } catch (_) {}
+}
+
+function restoreUserPrefs() {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (!raw) return null;
+    const p = JSON.parse(raw);
+    _restoringPrefs = true;
+    if (p.layoutTab) state.layoutTab = p.layoutTab;
+    if (p.selectedLayoutId && state.layouts.some((l) => l.id === p.selectedLayoutId)) {
+      state.selectedLayoutId = p.selectedLayoutId;
+    }
+    if (p.solver && $("solverSelect")) {
+      $("solverSelect").value = p.solver;
+      $("packWrap")?.classList.toggle("hidden", p.solver !== "gwo_opc" && p.solver !== "smo_gwo");
+      $("signoffWrap")?.classList.toggle("hidden", p.solver !== "gradient_ilt");
+    }
+    if (p.iterations && $("iterInput")) $("iterInput").value = p.iterations;
+    if (p.packSize && $("packInput")) $("packInput").value = p.packSize;
+    if (typeof p.usePlaybook === "boolean" && $("chkPlaybook")) $("chkPlaybook").checked = p.usePlaybook;
+    if (typeof p.slithoSignoff === "boolean" && $("chkSlithoSignoff")) $("chkSlithoSignoff").checked = p.slithoSignoff;
+    if (p.batchIters && $("batchItersInput")) $("batchItersInput").value = p.batchIters;
+    if (p.batchHours && $("batchHoursInput")) $("batchHoursInput").value = p.batchHours;
+    if (p.optics) {
+      const o = p.optics;
+      if (o.wavelength_nm && $("optWavelength")) $("optWavelength").value = o.wavelength_nm;
+      if (o.na && $("optNA")) $("optNA").value = o.na;
+      if (o.immersion_index && $("optImmersion")) $("optImmersion").value = o.immersion_index;
+      if (o.source_type && $("optSourceType")) $("optSourceType").value = o.source_type;
+      if (o.sigma_outer && $("optSigmaOut")) $("optSigmaOut").value = o.sigma_outer;
+      if (o.sigma_inner && $("optSigmaIn")) $("optSigmaIn").value = o.sigma_inner;
+      if (o.pole_angle_deg && $("optPoleAngle")) $("optPoleAngle").value = o.pole_angle_deg;
+      if (o.source_rotation_deg != null && $("optSourceRot")) $("optSourceRot").value = o.source_rotation_deg;
+      if (o.polarization && $("optPolarization")) $("optPolarization").value = o.polarization;
+      if (o.dose_nominal && $("optDose")) $("optDose").value = o.dose_nominal;
+      if (o.defocus_delta_nm && $("optDefocus")) $("optDefocus").value = o.defocus_delta_nm;
+      if (o.dose_delta_pct && $("optDoseDelta")) $("optDoseDelta").value = o.dose_delta_pct;
+      if (o.window_nm && $("optWindow")) $("optWindow").value = o.window_nm;
+      if (o.epe_spec_nm && $("optEpeSpec")) $("optEpeSpec").value = o.epe_spec_nm;
+    }
+    if (p.engineMode === "local" || p.engineMode === "slitho") {
+      state.engineMode = p.engineMode;
+      $("btnEngineLocal")?.classList.toggle("active", p.engineMode === "local");
+      $("btnEngineSlitho")?.classList.toggle("active", p.engineMode === "slitho");
+    }
+    if (p.uiMode === "advanced") {
+      setUiMode("advanced");
+      if (p.activeView && p.activeView !== "studio") switchView(p.activeView);
+    }
+    _restoringPrefs = false;
+    return p;
+  } catch (_) {
+    _restoringPrefs = false;
+    return null;
+  }
+}
+
+function toggleManualOpcDock(forceOpen = null) {
+  const dock = $("manualOpcDock");
+  if (!dock) return;
+  const open = forceOpen === null ? dock.classList.toggle("hidden") === false : Boolean(forceOpen);
+  if (forceOpen !== null) dock.classList.toggle("hidden", !open);
+  $("btnToggleManualOpc")?.classList.toggle("active", open);
 }
 
 /* ---------------- SERVER SSH & TELEMETRY ---------------- */
@@ -384,9 +510,14 @@ async function deleteCustomLayout(id) {
 
 let _liveManualTimer = null;
 
-function renderRecipeControls(recipeObj = {}) {
+function renderRecipeControls(recipeObj = {}, sourceLabel = null) {
   const box = $("recipeControls");
+  if (!box) return;
   box.innerHTML = "";
+  const nonZero = Object.values(recipeObj || {}).some((v) => Math.abs(Number(v) || 0) > 1e-6);
+  if ($("opcSourceBadge")) {
+    $("opcSourceBadge").textContent = sourceLabel || (nonZero ? "Recipe: Active OPC" : "Recipe: Unmodified (0 nm)");
+  }
   const roleClass = (k) => {
     if (k.includes("mousebite")) return "opc-dot-red";
     if (k.includes("bias")) return "opc-dot-gray";
@@ -408,6 +539,7 @@ function renderRecipeControls(recipeObj = {}) {
     const valSpan = div.querySelector(`#rec_val_${key}`);
     inp.oninput = () => {
       valSpan.textContent = `${inp.value} nm`;
+      if ($("opcSourceBadge")) $("opcSourceBadge").textContent = "Recipe: Manual Slider Edit";
       if ($("chkLiveManual")?.checked && state.engineMode === "local" && !state.busy) {
         if (_liveManualTimer) clearTimeout(_liveManualTimer);
         _liveManualTimer = setTimeout(() => runManualSim(null, true), 130);
@@ -619,16 +751,24 @@ function renderPlaybook(pb) {
 
 async function runManualSim(overrideRecipe = null, silentBusy = false) {
   const recipe = overrideRecipe !== null ? overrideRecipe : readRecipeFromInputs();
-  if (overrideRecipe !== null) renderRecipeControls(recipe);
+  if (overrideRecipe !== null) {
+    const isZero = Object.keys(recipe).length === 0;
+    renderRecipeControls(recipe, isZero ? "Recipe: Unmodified (0 nm)" : "Recipe: Manual Edit");
+  }
   const optics = readOpticsOverride();
   refreshExposureLabels();
   updateScaleBars(optics.window_nm);
+  saveUserPrefs();
+
+  if (state.engineMode === "slitho" && !state.serverOnline && !silentBusy) {
+    showOfflineToast("S-Litho server is disconnected — switch to Offline Local Optical mode to simulate?", () => runManualSim(overrideRecipe, false));
+  }
 
   if (!silentBusy) {
     setBusy(
       true,
       state.engineMode === "slitho"
-        ? `Running headless Synopsys S-Litho on ${$("sshHost").value}…`
+        ? `Running headless Synopsys S-Litho on ${$("sshHost").value || "remote server"}…`
         : `Simulating ${state.selectedLayoutId} on Local Optical Engine…`
     );
   }
@@ -644,9 +784,13 @@ async function runManualSim(overrideRecipe = null, silentBusy = false) {
     });
     state.lastOptResult = null;
     state.lastSimResult = data;
+    state.viewMode = "best";
+    $("btnViewOpt")?.classList.add("active");
+    $("btnViewBase")?.classList.remove("active");
     $("exportActions").classList.add("hidden");
     updatePanels(data.panels);
-    renderKpis(data.metrics);
+    const hasDiffBase = data.baseline_metrics && data.baseline_metrics.composite_score !== data.metrics.composite_score;
+    renderKpis(data.metrics, hasDiffBase ? data.baseline_metrics : null);
     renderHotspots(data.metrics);
     renderDimensionsTable(data.mask_rects || data.layout?.rects || [], data.layout.window_nm);
     updateScaleBars(data.layout.window_nm);
@@ -654,21 +798,32 @@ async function runManualSim(overrideRecipe = null, silentBusy = false) {
     setBusy(false, `Simulated ${data.layout.name} in ${data.metrics.runtime_sec}s on ${data.engine_name}.`);
   } catch (err) {
     setBusy(false, `Simulation failed: ${err.message}`, true);
+    if (state.engineMode === "slitho") {
+      showOfflineToast(`S-Litho unreachable (${err.message.slice(0, 70)}). Switch to Local Optical?`, () => runManualSim(overrideRecipe, false));
+    }
   }
 }
 
 async function runOptimization() {
   const solver = $("solverSelect").value;
-  const iterations = parseInt($("iterSlider").value, 10);
-  const packSize = parseInt($("packSlider").value, 10);
+  const iterations = Math.max(1, Math.min(5000, parseInt($("iterInput")?.value || "4", 10) || 4));
+  const packSize = Math.max(4, Math.min(32, parseInt($("packInput")?.value || "6", 10) || 6));
   const usePlaybook = $("chkPlaybook").checked;
   const slithoSignoff = $("chkSlithoSignoff").checked;
   const optics = readOpticsOverride();
+  saveUserPrefs();
 
+  if (state.engineMode === "slitho" && !state.serverOnline) {
+    showOfflineToast("S-Litho server is disconnected. Switch to Local Optical & run now?", () => runOptimization());
+    setBusy(false, "S-Litho is offline — use the bottom popup to switch to Local Optical, or connect in Server.", true);
+    return;
+  }
+
+  $("btnStopOptimize")?.classList.remove("hidden");
   setBusy(
     true,
     state.engineMode === "slitho"
-      ? `Streaming ${solver} LIVE against Synopsys S-Litho on ${$("sshHost").value}…`
+      ? `Streaming ${solver} (${iterations} iters) LIVE on Synopsys S-Litho…`
       : `Streaming ${solver} (${iterations} iterations) live…`
   );
 
@@ -763,7 +918,7 @@ async function runOptimization() {
     renderDimensionsTable(finalData.mask_rects || finalData.layout?.rects || [], finalData.layout.window_nm);
     updateScaleBars(finalData.layout.window_nm);
     if (finalData.best_recipe && "edge_bias_nm" in finalData.best_recipe) {
-      renderRecipeControls(finalData.best_recipe);
+      renderRecipeControls(finalData.best_recipe, `Recipe: Set by ${finalData.optimizer}`);
     }
     if (finalData.best_recipe && finalData.best_recipe.smo_source) {
       const s = finalData.best_recipe.smo_source;
@@ -804,6 +959,11 @@ async function runOptimization() {
     );
   } catch (err) {
     setBusy(false, `Optimization failed: ${err.message}`, true);
+    if (state.engineMode === "slitho") {
+      showOfflineToast(`S-Litho failed (${err.message.slice(0, 70)}). Switch to Local Optical & run?`, () => runOptimization());
+    }
+  } finally {
+    $("btnStopOptimize")?.classList.add("hidden");
   }
 }
 
@@ -1201,12 +1361,29 @@ function bindEvents() {
   if ($("btnJumpManualOpc")) {
     $("btnJumpManualOpc").onclick = () => {
       $("guideModal")?.classList.add("hidden");
-      setUiMode("advanced");
       switchView("studio");
-      if ($("manualOpcDetails")) $("manualOpcDetails").open = true;
-      $("manualOpcCard")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      toggleManualOpcDock(true);
     };
   }
+  if ($("btnToggleManualOpc")) $("btnToggleManualOpc").onclick = () => toggleManualOpcDock(null);
+  if ($("btnCloseManualDock")) $("btnCloseManualDock").onclick = () => toggleManualOpcDock(false);
+  if ($("btnClearDimHighlight")) $("btnClearDimHighlight").onclick = () => { state.pinnedDimIdx = null; clearFeatureHighlight(); renderDimensionsTable(state.lastDimRects || [], state.lastDimWindowNm || 3200); };
+  if ($("btnToastSwitchLocal")) {
+    $("btnToastSwitchLocal").onclick = () => {
+      const fn = _pendingOfflineRetry;
+      hideOfflineToast();
+      setEngineMode("local");
+      if (typeof fn === "function") fn();
+    };
+  }
+  if ($("btnToastOpenServer")) {
+    $("btnToastOpenServer").onclick = () => {
+      hideOfflineToast();
+      setUiMode("advanced");
+      switchView("ssh");
+    };
+  }
+  if ($("btnToastDismiss")) $("btnToastDismiss").onclick = hideOfflineToast;
   if ($("opticsSummaryTag")) {
     $("opticsSummaryTag").onclick = () => {
       const card = $("exposureCard");
@@ -1231,27 +1408,16 @@ function bindEvents() {
   }
   if ($("btnAutoMatchExposure")) $("btnAutoMatchExposure").onclick = autoMatchExposureForCurrentMask;
   if ($("btnAmberOpcQuick")) {
-    $("btnAmberOpcQuick").onclick = () => {
-      const card = $("manualOpcCard");
-      const det = $("manualOpcDetails");
-      if (!card || !det) return;
-      if (state.uiMode === "simple") {
-        const showing = card.classList.toggle("simple-pinned");
-        det.open = showing;
-      } else {
-        det.open = !det.open;
-      }
-      if (det.open) card.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    };
+    $("btnAmberOpcQuick").onclick = () => toggleManualOpcDock(null);
   }
   if ($("expPresetSelect")) {
     $("expPresetSelect").onchange = (e) => applyExposurePreset(e.target.value);
   }
-  ["optSourceType", "optSigmaOut", "optSigmaIn", "optPoleAngle", "optSourceRot", "optPolarization", "optWavelength", "optNA", "optImmersion"].forEach((id) => {
+  ["optSourceType", "optSigmaOut", "optSigmaIn", "optPoleAngle", "optSourceRot", "optPolarization", "optWavelength", "optNA", "optImmersion", "optDose", "optDefocus", "optDoseDelta", "optWindow", "optEpeSpec", "batchItersInput", "batchHoursInput"].forEach((id) => {
     const el = $(id);
     if (el) {
-      el.addEventListener("input", () => { drawPupilCanvas(); refreshExposureLabels(); });
-      el.addEventListener("change", () => { drawPupilCanvas(); refreshExposureLabels(); });
+      el.addEventListener("input", () => { drawPupilCanvas(); refreshExposureLabels(); saveUserPrefs(); });
+      el.addEventListener("change", () => { drawPupilCanvas(); refreshExposureLabels(); saveUserPrefs(); });
     }
   });
   if ($("btnRunCalibBench")) $("btnRunCalibBench").onclick = runCalibrationBenchmark;
@@ -1292,34 +1458,103 @@ function bindEvents() {
   $("btnJumpImport").onclick = () => switchView("data");
   $("btnQuickSave").onclick = () => switchView("projects");
 
-  $("iterSlider").oninput = (e) => ($("iterVal").textContent = e.target.value);
-  $("packSlider").oninput = (e) => ($("packVal").textContent = e.target.value);
+  document.querySelectorAll("[data-iter-preset]").forEach((btn) => {
+    btn.onclick = () => {
+      if ($("iterInput")) $("iterInput").value = btn.dataset.iterPreset;
+      saveUserPrefs();
+    };
+  });
+  document.querySelectorAll("[data-wave-nm]").forEach((btn) => {
+    btn.onclick = () => {
+      if ($("optWavelength")) $("optWavelength").value = btn.dataset.waveNm;
+      if ($("optNA") && btn.dataset.waveNa) $("optNA").value = btn.dataset.waveNa;
+      if ($("optImmersion") && btn.dataset.waveImm) $("optImmersion").value = btn.dataset.waveImm;
+      if ($("expPresetSelect")) $("expPresetSelect").value = "";
+      refreshExposureLabels();
+      drawPupilCanvas();
+      saveUserPrefs();
+    };
+  });
+  if ($("iterInput")) $("iterInput").onchange = saveUserPrefs;
+  if ($("packInput")) $("packInput").onchange = saveUserPrefs;
+  if ($("chkPlaybook")) $("chkPlaybook").onchange = saveUserPrefs;
+  if ($("chkSlithoSignoff")) $("chkSlithoSignoff").onchange = saveUserPrefs;
   $("solverSelect").onchange = (e) => {
     const v = e.target.value;
     $("packWrap").classList.toggle("hidden", v !== "gwo_opc" && v !== "smo_gwo");
     $("signoffWrap").classList.toggle("hidden", v !== "gradient_ilt");
+    saveUserPrefs();
   };
 
   $("btnRunOptimize").onclick = runOptimization;
+  if ($("btnStopOptimize")) {
+    $("btnStopOptimize").onclick = async () => {
+      try { await apiFetch("/api/optimize/stop", { method: "POST" }); } catch (_) {}
+    };
+  }
+  if ($("btnQueueSingleOvernight")) {
+    $("btnQueueSingleOvernight").onclick = () => {
+      const curId = state.selectedLayoutId;
+      const lay = getSelectedLayoutObj();
+      setUiMode("advanced");
+      switchView("batch");
+      renderBatchChecklist();
+      document.querySelectorAll(".batch-mask-chk").forEach((c) => { c.checked = (c.value === curId); });
+      updateBatchSelCount();
+      if ($("batchNameInput") && lay) $("batchNameInput").value = `Deep Overnight — ${lay.name}`;
+      if ($("batchItersInput") && parseInt($("batchItersInput").value || "10", 10) < 100) {
+        $("batchItersInput").value = Math.max(100, parseInt($("iterInput")?.value || "100", 10));
+      }
+      if ($("batchFormMsg") && lay) $("batchFormMsg").textContent = `Queued ONLY '${lay.name}' for deep overnight iterations. Pick Local or Detached Campus Server and click Start Overnight Batch!`;
+    };
+  }
   $("btnApplyOptics").onclick = () => runManualSim(null);
   $("btnSimManual").onclick = () => runManualSim(null);
   $("btnZeroRecipe").onclick = (ev) => { ev.preventDefault(); runManualSim({}); };
 
   $("btnViewOpt").onclick = () => {
-    if (!state.lastOptResult) return;
+    const opt = state.lastOptResult;
+    const sim = state.lastSimResult;
+    if (!opt && !sim) return;
+    state.viewMode = "best";
     $("btnViewOpt").classList.add("active");
     $("btnViewBase").classList.remove("active");
-    updatePanels(state.lastOptResult.best_panels);
-    renderHotspots(state.lastOptResult.best_metrics);
-    renderDimensionsTable(state.lastOptResult.mask_rects || [], state.lastOptResult.layout.window_nm);
+    if (opt) {
+      updatePanels(opt.best_panels);
+      renderKpis(opt.best_metrics, opt.baseline_metrics, opt);
+      renderHotspots(opt.best_metrics);
+      renderDimensionsTable(opt.mask_rects || [], opt.layout.window_nm);
+      $("opMessage").textContent = `Viewing Optimized result (Score ${opt.best_metrics.composite_score.toFixed(2)} · EPE ${opt.best_metrics.epe_mean_nm.toFixed(1)} nm).`;
+    } else if (sim) {
+      updatePanels(sim.panels);
+      renderKpis(sim.metrics, sim.baseline_metrics || null);
+      renderHotspots(sim.metrics);
+      renderDimensionsTable(sim.mask_rects || sim.layout?.rects || [], sim.layout.window_nm);
+      $("opMessage").textContent = `Viewing Current OPC mask (Score ${sim.metrics.composite_score.toFixed(2)} · EPE ${sim.metrics.epe_mean_nm.toFixed(1)} nm).`;
+    }
   };
   $("btnViewBase").onclick = () => {
-    if (!state.lastOptResult) return;
+    const opt = state.lastOptResult;
+    const sim = state.lastSimResult;
+    if (!opt && !sim) return;
+    state.viewMode = "base";
     $("btnViewBase").classList.add("active");
     $("btnViewOpt").classList.remove("active");
-    updatePanels(state.lastOptResult.baseline_panels);
-    renderHotspots(state.lastOptResult.baseline_metrics);
-    renderDimensionsTable(state.lastOptResult.layout?.rects || [], state.lastOptResult.layout.window_nm);
+    if (opt) {
+      updatePanels(opt.baseline_panels);
+      renderKpis(opt.baseline_metrics);
+      renderHotspots(opt.baseline_metrics);
+      renderDimensionsTable(opt.layout?.rects || [], opt.layout.window_nm);
+      $("opMessage").textContent = `Viewing Baseline (No OPC) — Score ${opt.baseline_metrics.composite_score.toFixed(2)} · EPE ${opt.baseline_metrics.epe_mean_nm.toFixed(1)} nm. Click Optimized to compare!`;
+    } else if (sim) {
+      const bm = sim.baseline_metrics || sim.metrics;
+      const bp = sim.baseline_panels || sim.panels;
+      updatePanels(bp);
+      renderKpis(bm);
+      renderHotspots(bm);
+      renderDimensionsTable(sim.layout?.rects || [], sim.layout.window_nm);
+      $("opMessage").textContent = `Viewing Baseline (No OPC) — Score ${bm.composite_score.toFixed(2)} · EPE ${bm.epe_mean_nm.toFixed(1)} nm.`;
+    }
   };
 
   // Custom Data Importers
@@ -1461,10 +1696,11 @@ async function init() {
     const [layData, health] = await Promise.all([apiFetch("/api/layouts"), apiFetch("/api/health")]);
     state.layouts = layData.layouts;
     state.paramBounds = layData.param_bounds;
+    const restored = restoreUserPrefs();
     const first = getSelectedLayoutObj();
     if (first) {
       state.selectedLayoutId = first.id;
-      syncOpticsInputsFromLayout(first);
+      if (!restored || !restored.optics) syncOpticsInputsFromLayout(first);
     }
     renderLayoutList();
     populateCompactLayoutSelect();
@@ -1474,6 +1710,7 @@ async function init() {
     await loadIccadBenchmarks();
     await loadExposurePresets();
     await loadSshConfig();
+    refreshExposureLabels();
     drawPupilCanvas();
     startConsoleStream();
     drawSvgChart("convChart", []);
@@ -2055,22 +2292,63 @@ function updateScaleBars(windowNm = 3200) {
   if ($("scaleBar1")) $("scaleBar1").textContent = txt;
 }
 
+function clearFeatureHighlight() {
+  ["hlSvg0", "hlSvg1"].forEach((id) => {
+    const svg = $(id);
+    if (svg) svg.innerHTML = "";
+  });
+  $("btnClearDimHighlight")?.classList.add("hidden");
+}
+
+function highlightFeatureRect(r, windowNm = 3200) {
+  if (!r) { clearFeatureHighlight(); return; }
+  const half = windowNm / 2.0;
+  const w = Number(r.width || 0);
+  const h = Number(r.height || 0);
+  const cx = Number(r.cx || 0);
+  const cy = Number(r.cy || 0);
+  const x0 = ((cx - w / 2 + half) / windowNm) * 100;
+  const y0 = ((half - (cy + h / 2)) / windowNm) * 100;
+  const pw = Math.max(1.2, (w / windowNm) * 100);
+  const ph = Math.max(1.2, (h / windowNm) * 100);
+  const isCut = Number(r.polarity ?? 1) < 0 || r.role === "mousebite";
+  const isOpc = (r.role || "main") !== "main";
+  const stroke = isCut ? "#fb7185" : (isOpc ? "#fbbf24" : "#38bdf8");
+  const fill = isCut ? "rgba(251,113,133,0.22)" : (isOpc ? "rgba(251,191,36,0.24)" : "rgba(56,189,248,0.22)");
+  const labelY = y0 > 12 ? y0 - 2.2 : Math.min(97, y0 + ph + 6.5);
+  const markup = `
+    <rect x="${x0.toFixed(2)}" y="${y0.toFixed(2)}" width="${pw.toFixed(2)}" height="${ph.toFixed(2)}"
+          fill="${fill}" stroke="${stroke}" stroke-width="1.35" stroke-dasharray="2.5,1.2" />
+    <text x="${Math.max(2, Math.min(98, x0 + pw / 2)).toFixed(1)}" y="${labelY.toFixed(1)}"
+          text-anchor="middle" fill="${stroke}" font-size="4.6" font-weight="700" font-family="Consolas,monospace"
+          stroke="#09090b" stroke-width="0.9" paint-order="stroke">${w.toFixed(0)}×${h.toFixed(0)}nm</text>
+  `;
+  ["hlSvg0", "hlSvg1"].forEach((id) => {
+    const svg = $(id);
+    if (svg) svg.innerHTML = markup;
+  });
+  $("btnClearDimHighlight")?.classList.remove("hidden");
+}
+
 function renderDimensionsTable(rects = [], windowNm = 3200) {
   const body = $("dimsTableBody");
   const sum = $("dimsSummary");
+  state.lastDimRects = rects;
+  state.lastDimWindowNm = windowNm;
   if (!body) return;
   if (!rects || !rects.length) {
     body.innerHTML = `<tr><td colspan="5" class="muted-xs">No rectangle features available.</td></tr>`;
     if (sum) sum.textContent = `Window: ${windowNm} × ${windowNm} nm`;
+    clearFeatureHighlight();
     return;
   }
   const mainCount = rects.filter((r) => (r.role || "main") === "main").length;
   const opcCount = rects.length - mainCount;
   if (sum) {
-    sum.textContent = `Window: ${Math.round(windowNm)} × ${Math.round(windowNm)} nm · ${mainCount} target pieces + ${opcCount} OPC edits`;
+    sum.textContent = `Window: ${Math.round(windowNm)} × ${Math.round(windowNm)} nm · ${mainCount} target + ${opcCount} OPC`;
   }
-  body.innerHTML = rects
-    .slice(0, 120)
+  const shown = rects.slice(0, 120);
+  body.innerHTML = shown
     .map((r, idx) => {
       const w = Number(r.width || 0);
       const h = Number(r.height || 0);
@@ -2079,7 +2357,8 @@ function renderDimensionsTable(rects = [], windowNm = 3200) {
       const areaUm2 = (w * h) / 1e6;
       const role = r.role || (r.polarity < 0 ? "mousebite" : "main");
       const roleColor = role === "main" ? "#93c5fd" : (role === "mousebite" ? "#fda4af" : "#fcd34d");
-      return `<tr>
+      const pinnedCls = state.pinnedDimIdx === idx ? " pinned" : "";
+      return `<tr class="dim-row-interactive${pinnedCls}" data-dim-idx="${idx}" title="Hover to preview · Click to pin highlight on Panels 01 &amp; 02">
         <td class="mono">${r.name || `f${idx}`}</td>
         <td class="mono" style="color:${roleColor};">${role}${r.polarity < 0 ? " (−)" : ""}</td>
         <td class="mono"><strong>${w.toFixed(0)} × ${h.toFixed(0)}</strong> nm</td>
@@ -2088,6 +2367,23 @@ function renderDimensionsTable(rects = [], windowNm = 3200) {
       </tr>`;
     })
     .join("");
+  body.querySelectorAll("[data-dim-idx]").forEach((tr) => {
+    const idx = parseInt(tr.dataset.dimIdx, 10);
+    tr.onmouseenter = () => highlightFeatureRect(shown[idx], windowNm);
+    tr.onmouseleave = () => {
+      if (state.pinnedDimIdx != null && shown[state.pinnedDimIdx]) {
+        highlightFeatureRect(shown[state.pinnedDimIdx], windowNm);
+      } else {
+        clearFeatureHighlight();
+      }
+    };
+    tr.onclick = () => {
+      state.pinnedDimIdx = state.pinnedDimIdx === idx ? null : idx;
+      body.querySelectorAll("[data-dim-idx]").forEach((row) => row.classList.toggle("pinned", parseInt(row.dataset.dimIdx, 10) === state.pinnedDimIdx));
+      if (state.pinnedDimIdx != null) highlightFeatureRect(shown[state.pinnedDimIdx], windowNm);
+      else clearFeatureHighlight();
+    };
+  });
 }
 
 function initViewportRulers() {
@@ -2576,6 +2872,7 @@ async function checkRemoteServerBatches() {
             <span class="ledger-act">[SERVER PID ${b.pid}] ${b.name}</span>
             <div class="btn-row">
               <span class="ledger-tag ${b.daemon_alive ? "tag-ok" : "tag-rev"}">${b.daemon_alive ? "RUNNING ON LINUX" : (b.status || "DONE").toUpperCase()}</span>
+              <button class="btn btn-primary btn-xs" data-pull-rem="${b.batch_id}" title="Download state, CSV &amp; all .GDS masks from Linux server directly into AutoLitho Studio">Pull &amp; Open in App</button>
               ${b.daemon_alive ? `<button class="btn btn-subtle btn-xs" data-stop-rem="${b.batch_id}">Stop Safely</button>` : ""}
             </div>
           </div>
@@ -2583,6 +2880,27 @@ async function checkRemoteServerBatches() {
         </div>`;
       })
       .join("");
+    box.querySelectorAll("[data-pull-rem]").forEach((btn) => {
+      btn.onclick = async () => {
+        const bid = btn.dataset.pullRem;
+        btn.disabled = true;
+        btn.textContent = "Pulling…";
+        try {
+          const pulled = await apiFetch(`/api/batch/remote/${bid}/pull`, { method: "POST" });
+          renderBatchState(pulled.batch);
+          await loadBatchArchive();
+          if ($("batchFormMsg")) {
+            $("batchFormMsg").textContent = `Pulled server batch '${bid}' (${pulled.pulled_gds.length} .GDS masks) into AutoLitho! Click Morning HTML Report, .ZIP, or Load in Work below.`;
+          }
+          btn.textContent = "Pulled ✓";
+        } catch (err) {
+          if ($("batchFormMsg")) $("batchFormMsg").textContent = `Pull failed: ${err.message}`;
+          btn.textContent = "Pull & Open in App";
+        } finally {
+          btn.disabled = false;
+        }
+      };
+    });
     box.querySelectorAll("[data-stop-rem]").forEach((btn) => {
       btn.onclick = async () => {
         await apiFetch(`/api/batch/remote/${btn.dataset.stopRem}/stop`, { method: "POST" });
@@ -2667,10 +2985,35 @@ function renderBatchState(b) {
         <td class="mono">${it.improvement_pct !== "" ? `−${it.improvement_pct}%` : "—"}</td>
         <td class="mono">${it.opt_epe_nm !== "" ? `${it.opt_epe_nm} nm` : "—"}</td>
         <td class="mono">${it.runtime_sec !== "" ? `${it.runtime_sec}s` : "—"}</td>
-        <td class="mono">${it.gds_url ? `<a class="text-btn" href="${it.gds_url}" download>.GDS</a> · <a class="text-btn" href="${it.report_url}" target="_blank">Rpt</a>` : (it.error ? `<span title="${it.error}" style="color:#fda4af;">Err</span>` : "—")}</td>
+        <td class="mono">${
+          it.gds_file
+            ? `<button class="text-btn" data-load-pulled-batch="${b.batch_id}" data-load-pulled-gds="${it.gds_file}">Load in Work</button>${it.run_id ? ` · <a class="text-btn" href="/api/export/${it.run_id}/gds" download>.GDS</a>` : ""}`
+            : it.gds_url
+            ? `<a class="text-btn" href="${it.gds_url}" download>.GDS</a> · <a class="text-btn" href="${it.report_url}" target="_blank">Rpt</a>`
+            : (it.error ? `<span title="${it.error}" style="color:#fda4af;">Err</span>` : "—")
+        }</td>
       </tr>`;
     })
     .join("");
+  body.querySelectorAll("[data-load-pulled-gds]").forEach((btn) => {
+    btn.onclick = async () => {
+      try {
+        const res = await apiFetch(`/api/batch/remote/${btn.dataset.loadPulledBatch}/load-gds`, {
+          method: "POST",
+          body: JSON.stringify({ gds_file: btn.dataset.loadPulledGds, window_nm: 3200 }),
+        });
+        state.layouts = res.layouts;
+        state.layoutTab = "custom";
+        state.selectedLayoutId = res.layout.id;
+        renderLayoutList();
+        populateCompactLayoutSelect();
+        switchView("studio");
+        await runManualSim({});
+      } catch (err) {
+        if ($("batchFormMsg")) $("batchFormMsg").textContent = `Could not load GDS: ${err.message}`;
+      }
+    };
+  });
 }
 
 async function loadBatchArchive() {

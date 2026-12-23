@@ -274,6 +274,7 @@ class SelfImprovingLithoAgent:
         use_playbook: bool = True,
         use_llm: bool = True,
         on_progress: Optional[Callable[[OptimizationStep], None]] = None,
+        cancel_event: Optional[Any] = None,
     ) -> OptimizationResult:
         """Full closed-loop Agentic OPC optimization (Diagnose -> Plan -> Simulate -> Keep/Revert -> Learn)."""
         t0 = time.time()
@@ -346,6 +347,8 @@ class SelfImprovingLithoAgent:
 
         step_scale = 1.0
         for it in range(iterations):
+            if cancel_event is not None and cancel_event.is_set():
+                break
             proposals = self._propose_diagnostic_mutations(layout, best_recipe, best_out, policy, step_scale)
 
             # Optionally add Gemini LLM structured recipe proposal into the same simulation batch!

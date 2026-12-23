@@ -138,7 +138,7 @@ def main() -> None:
 
     layouts = spec.get("layouts", [])
     optics = spec.get("optics", {})
-    iterations = max(2, min(int(spec.get("iterations", 4)), 25))
+    iterations = max(1, min(int(spec.get("iterations", 4)), 5000))
     max_sec = float(spec.get("max_hours", 8.0)) * 3600.0
     t0 = time.time()
 

@@ -348,7 +348,7 @@ class BatchManager:
                 "started_ts": time.time(),
                 "elapsed_sec": 0.0,
                 "engine_mode": engine_mode,
-                "iterations": max(2, min(int(iterations), 25)),
+                "iterations": max(1, min(int(iterations), 5000)),
                 "max_hours": max(0.05, min(float(max_hours), 48.0)),
                 "use_playbook": bool(use_playbook),
                 "auto_exposure_per_mask": bool(auto_exposure_per_mask),
