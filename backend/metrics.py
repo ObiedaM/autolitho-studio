@@ -63,6 +63,19 @@ class LithoMetrics:
         return d
 
 
+def safe_pct_reduction(base: float, opt: float) -> float:
+    """Compute percentage reduction from base -> opt without zero-baseline blowup.
+
+    Returns 0.0 when base <= 1e-6 (eliminates -1.95B% explosions and false +100% gains
+    when e.g. baseline PVBand == 0.0%); otherwise round(100.0 * (base - opt) / base, 2).
+    """
+    b = float(base)
+    o = float(opt)
+    if b <= 1e-6:
+        return 0.0
+    return round(100.0 * (b - o) / b, 2)
+
+
 def _extract_boundary_mask(binary: np.ndarray) -> np.ndarray:
     bw = binary >= 0.5
     eroded = ndimage.binary_erosion(bw, structure=np.ones((3, 3)))

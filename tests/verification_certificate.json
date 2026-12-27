@@ -1,10 +1,11 @@
 {
-  "timestamp": "2026-12-27 18:16:32",
+  "timestamp": "2026-12-27 19:23:21",
   "layouts_tested": 18,
   "references": [
     "Hopkins (1953) Proc. R. Soc. Lond. A 217(1130):408-432 \u00b7 DOI: 10.1098/rspa.1953.0071",
     "Mack (2007) Fundamental Principles of Optical Lithography, Wiley \u00b7 ISBN: 978-0-470-01893-4",
-    "Flagello et al. (2004) Proc. SPIE 5377 \u2014 High-NA Vector Polarization in Immersion Lithography",
+    "Flagello, Mulkens, & Wagner (2000) Proc. SPIE 4000:172-183 \u00b7 DOI: 10.1117/12.388983",
+    "Flagello et al. (2004) Proc. SPIE 5377:21-33 \u2014 Optical lithography in the sub-50-nm regime \u00b7 DOI: 10.1117/12.535432",
     "Poonawala & Milanfar (2007) IEEE TIP 16(3):774-788 \u00b7 DOI: 10.1109/TIP.2006.891332",
     "Banerjee, Li, & Nassif (2013) IEEE/ACM ICCAD Mask Optimization Contest \u00b7 DOI: 10.1109/ICCAD.2013.6691131",
     "Zheng et al. (2023) LithoBench, NeurIPS 2023 \u00b7 DOI: 10.52202/075280-1315",
@@ -1141,6 +1142,6 @@
       "nils_length_invariance_spread": 0.0
     }
   },
-  "total_runtime_sec": 161.43,
+  "total_runtime_sec": 128.06,
   "overall_verdict": "ALL_SUITES_PASSED"
 }

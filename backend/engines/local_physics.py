@@ -230,7 +230,8 @@ class LocalOpticalEngine:
         """Positive resist model: dark areas (intensity * dose_scale < threshold) remain on wafer (= 1.0)."""
         effective_i = intensity * dose_scale
         if soft:
-            return (1.0 / (1.0 + np.exp(self.resist_steepness * (effective_i - threshold)))).astype(np.float32)
+            arg = np.clip(self.resist_steepness * (effective_i - threshold), -30.0, 30.0)
+            return (1.0 / (1.0 + np.exp(arg))).astype(np.float32)
         return (effective_i <= threshold).astype(np.float32)
 
     def evaluate_rects(

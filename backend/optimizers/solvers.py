@@ -15,6 +15,7 @@ from ..engines.local_physics import LocalOpticalEngine, SimOutput
 from ..engines.slitho_ssh import SLithoSSHEngine
 from ..layouts.library import LayoutSpec, RectFeature, rasterize_rects, rects_from_binary_mask
 from ..live_console import console_bus
+from ..metrics import safe_pct_reduction
 from .opc_recipe import OPCRecipe, PARAM_BOUNDS, PARAM_NAMES, apply_opc_recipe
 
 EngineType = Union[LocalOpticalEngine, SLithoSSHEngine]
@@ -324,10 +325,6 @@ def run_gwo_opc(
             )
             break
 
-    base_sc = max(baseline.metrics.composite_score, 1e-6)
-    base_epe = max(baseline.metrics.epe_mean_nm, 1e-6)
-    base_pvb = max(baseline.metrics.pvband_pct, 1e-6)
-
     return OptimizationResult(
         layout_id=layout.id,
         optimizer="Grey Wolf Optimizer (Mirjalili GWO-OPC)",
@@ -338,9 +335,9 @@ def run_gwo_opc(
         history=history,
         total_evals=total_evals,
         total_sec=round(time.time() - t0, 3),
-        improvement_pct=round(100.0 * (base_sc - alpha_out.metrics.composite_score) / base_sc, 2),
-        epe_reduction_pct=round(100.0 * (base_epe - alpha_out.metrics.epe_mean_nm) / base_epe, 2),
-        pvband_reduction_pct=round(100.0 * (base_pvb - alpha_out.metrics.pvband_pct) / base_pvb, 2),
+        improvement_pct=safe_pct_reduction(baseline.metrics.composite_score, alpha_out.metrics.composite_score),
+        epe_reduction_pct=safe_pct_reduction(baseline.metrics.epe_mean_nm, alpha_out.metrics.epe_mean_nm),
+        pvband_reduction_pct=safe_pct_reduction(baseline.metrics.pvband_pct, alpha_out.metrics.pvband_pct),
     )
 
 
@@ -510,10 +507,6 @@ def run_adaptive_opc(
             )
             break
 
-    base_sc = max(baseline.metrics.composite_score, 1e-6)
-    base_epe = max(baseline.metrics.epe_mean_nm, 1e-6)
-    base_pvb = max(baseline.metrics.pvband_pct, 1e-6)
-
     return OptimizationResult(
         layout_id=layout.id,
         optimizer="Adaptive Diagnostic OPC",
@@ -524,9 +517,9 @@ def run_adaptive_opc(
         history=history,
         total_evals=total_evals,
         total_sec=round(time.time() - t0, 3),
-        improvement_pct=round(100.0 * (base_sc - best_out.metrics.composite_score) / base_sc, 2),
-        epe_reduction_pct=round(100.0 * (base_epe - best_out.metrics.epe_mean_nm) / base_epe, 2),
-        pvband_reduction_pct=round(100.0 * (base_pvb - best_out.metrics.pvband_pct) / base_pvb, 2),
+        improvement_pct=safe_pct_reduction(baseline.metrics.composite_score, best_out.metrics.composite_score),
+        epe_reduction_pct=safe_pct_reduction(baseline.metrics.epe_mean_nm, best_out.metrics.epe_mean_nm),
+        pvband_reduction_pct=safe_pct_reduction(baseline.metrics.pvband_pct, best_out.metrics.pvband_pct),
     )
 
 
@@ -663,10 +656,6 @@ def run_gradient_ilt(
                 metrics=best_out.metrics.to_dict(),
             ))
 
-    base_sc = max(baseline.metrics.composite_score, 1e-6)
-    base_epe = max(baseline.metrics.epe_mean_nm, 1e-6)
-    base_pvb = max(baseline.metrics.pvband_pct, 1e-6)
-
     return OptimizationResult(
         layout_id=layout.id,
         optimizer="Gradient ILT (OpenILT Curvilinear)",
@@ -677,9 +666,9 @@ def run_gradient_ilt(
         history=history,
         total_evals=total_evals,
         total_sec=round(time.time() - t0, 3),
-        improvement_pct=round(100.0 * (base_sc - best_out.metrics.composite_score) / base_sc, 2),
-        epe_reduction_pct=round(100.0 * (base_epe - best_out.metrics.epe_mean_nm) / base_epe, 2),
-        pvband_reduction_pct=round(100.0 * (base_pvb - best_out.metrics.pvband_pct) / base_pvb, 2),
+        improvement_pct=safe_pct_reduction(baseline.metrics.composite_score, best_out.metrics.composite_score),
+        epe_reduction_pct=safe_pct_reduction(baseline.metrics.epe_mean_nm, best_out.metrics.epe_mean_nm),
+        pvband_reduction_pct=safe_pct_reduction(baseline.metrics.pvband_pct, best_out.metrics.pvband_pct),
     )
 
 
@@ -901,9 +890,6 @@ def run_smo_gwo(
             break
 
     win_rec, win_src, _ = _decode_wolf(alpha_pos)
-    base_sc = max(baseline.metrics.composite_score, 1e-6)
-    base_epe = max(baseline.metrics.epe_mean_nm, 1e-6)
-    base_pvb = max(baseline.metrics.pvband_pct, 1e-6)
     return OptimizationResult(
         layout_id=layout.id,
         optimizer="Joint Source-Mask Optimization (SMO · Mirjalili GWO)",
@@ -914,7 +900,7 @@ def run_smo_gwo(
         history=history,
         total_evals=total_evals,
         total_sec=round(time.time() - t0, 3),
-        improvement_pct=round(100.0 * (base_sc - best_out.metrics.composite_score) / base_sc, 2),
-        epe_reduction_pct=round(100.0 * (base_epe - best_out.metrics.epe_mean_nm) / base_epe, 2),
-        pvband_reduction_pct=round(100.0 * (base_pvb - best_out.metrics.pvband_pct) / base_pvb, 2),
+        improvement_pct=safe_pct_reduction(baseline.metrics.composite_score, best_out.metrics.composite_score),
+        epe_reduction_pct=safe_pct_reduction(baseline.metrics.epe_mean_nm, best_out.metrics.epe_mean_nm),
+        pvband_reduction_pct=safe_pct_reduction(baseline.metrics.pvband_pct, best_out.metrics.pvband_pct),
     )

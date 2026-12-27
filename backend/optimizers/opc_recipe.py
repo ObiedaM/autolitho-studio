@@ -208,7 +208,7 @@ def apply_opc_recipe(layout: LayoutSpec, recipe: OPCRecipe, enforce_mrc: bool = 
          line-end-to-wire short-circuit bridging such as ICCAD M1_test4).
       3. SRAF printability & clearance guard: caps SRAF width <= 0.58 * Rayleigh half-pitch so
          assist bars stay strictly sub-resolution and never bridge onto main wires.
-      4. Minimum chrome width floor (24 nm main, 12 nm assist) & bias-tracked open mousebites.
+      4. Minimum chrome width floor (min(24 nm, target CD) main — EUV-safe; 12 nm assist) & bias-tracked open mousebites.
     """
     rects: List[RectFeature] = []
     pos_targets = [r for r in layout.rects if r.polarity > 0]
@@ -234,12 +234,12 @@ def apply_opc_recipe(layout: LayoutSpec, recipe: OPCRecipe, enforce_mrc: bool = 
                     max_safe_bias = b_lim
         bias = min(bias, round(max_safe_bias, 2))
 
-    # 1. Biased main features (24 nm floor preserves modern 193i / EUV feature widths without artificial inflation)
+    # 1. Biased main features (24 nm floor for DUV/193i; min(24 nm, target CD) preserves sub-24 nm EUV features at bias=0)
     main_pos_entries: List[Tuple[int, Tuple[float, float, float, float]]] = []
     pos_i = 0
     for idx, r in enumerate(layout.rects):
-        w = max(24.0, r.width + 2.0 * bias)
-        h = max(24.0, r.height + 2.0 * bias)
+        w = max(min(24.0, r.width), r.width + 2.0 * bias)
+        h = max(min(24.0, r.height), r.height + 2.0 * bias)
         feat = RectFeature(
             name=f"main{idx}",
             cx=r.cx,

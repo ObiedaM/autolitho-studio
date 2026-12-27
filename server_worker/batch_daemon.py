@@ -32,6 +32,14 @@ BEGIN_TAG = "__AUTOLITHO_JSON_BEGIN__"
 END_TAG = "__AUTOLITHO_JSON_END__"
 
 
+def _safe_pct_reduction(base: float, opt: float) -> float:
+    b = float(base)
+    o = float(opt)
+    if b <= 1e-6:
+        return 0.0
+    return round(100.0 * (b - o) / b, 2)
+
+
 def _box_gap_d(a: Tuple[float, float, float, float], b: Tuple[float, float, float, float]) -> float:
     gx = max(0.0, max(a[0] - b[2], b[0] - a[2]))
     gy = max(0.0, max(a[1] - b[3], b[1] - a[3]))
@@ -162,8 +170,10 @@ def _apply_simple_opc(layout: Dict[str, Any], rec: Dict[str, float], optics: Dic
     main_pos_entries: List[Tuple[int, Tuple[float, float, float, float]]] = []
     pos_i = 0
     for idx, r in enumerate(raw_rects):
-        w = max(24.0, float(r["width"]) + 2.0 * bias)
-        h = max(24.0, float(r["height"]) + 2.0 * bias)
+        rw = float(r["width"])
+        rh = float(r["height"])
+        w = max(min(24.0, rw), rw + 2.0 * bias)
+        h = max(min(24.0, rh), rh + 2.0 * bias)
         cx, cy = float(r["cx"]), float(r["cy"])
         pol = int(r.get("polarity", 1))
         out.append({
@@ -864,7 +874,7 @@ def main() -> None:
                     item.update({
                         "base_epe_score": base_score,
                         "opt_epe_score": best_score,
-                        "gain_pct": round(100.0 * (base_score - best_score) / max(base_score, 1e-6), 2),
+                        "gain_pct": _safe_pct_reduction(base_score, best_score),
                         "best_recipe": best_rec,
                         "total_evals": evals_done,
                         "runtime_sec": round(time.time() - tm0, 2),
@@ -888,7 +898,7 @@ def main() -> None:
                 [{"id": "final", "rects": _apply_simple_opc(lay, best_rec, mask_optics), "evaluate_corners": True, "export_gds_path": gds_out}],
             )
             evals_done += 1
-            gain = round(100.0 * (base_score - best_score) / max(base_score, 1e-6), 2)
+            gain = _safe_pct_reduction(base_score, best_score)
             item.update({
                 "status": "done",
                 "base_epe_score": base_score,

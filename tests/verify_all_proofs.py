@@ -12,8 +12,12 @@ Scientific & Industrial Standards Verified by This Script:
   [2] C. A. Mack, "Fundamental Principles of Optical Lithography: The Science of Microfabrication,"
       John Wiley & Sons (2007). ISBN: 978-0-470-01893-4  (Rayleigh R=0.5*lam/NA, immersion DoF=n*lam/NA^2,
       high-NA vector TE/TM polarization contrast cos(2*theta), NILS definition)
-  [3] D. G. Flagello et al., "Optical lithography into the millennium: sensitivity to aberrations,
-      vibration, and polarization," Proc. SPIE 4000 / 5377 (2004).  (TE vs. TM contrast at high NA)
+  [3a] D. G. Flagello, J. Mulkens, & C. Wagner, "Optical lithography into the millennium: sensitivity
+       to aberrations, vibration, and polarization," Proc. SPIE 4000, pp. 172-183 (2000).
+       DOI: 10.1117/12.388983
+  [3b] D. G. Flagello, B. Arnold, S. Hansen, M. Dusa, R. J. Socha, J. Mulkens, & R. Garreis,
+       "Optical lithography in the sub-50-nm regime," Proc. SPIE 5377, pp. 21-33 (2004).
+       DOI: 10.1117/12.535432  (TE vs. TM contrast at high NA & immersion lithography)
   [4] A. Poonawala & P. Milanfar, "Mask design for optical microlithography — An inverse imaging
       problem," IEEE Trans. Image Process. 16(3), 774-788 (2007). DOI: 10.1109/TIP.2006.891332
       (Analytical FFT-adjoint gradient verified via central finite differences)
@@ -163,7 +167,7 @@ def suite_1_optical_physics(layouts: List[LayoutSpec]) -> Dict[str, Any]:
         max_parseval_excess = max(max_parseval_excess, excess)
         assert excess <= 1e-4, f"Parseval energy passivity violated on {lay.name}: out={out_energy:.6f} > in={in_energy:.6f}"
 
-    # 1C. High-NA Vector Polarization Contrast Proof (Flagello SPIE 2004 / Mack 2007)
+    # 1C. High-NA Vector Polarization Contrast Proof (Flagello SPIE 4000/2000 & SPIE 5377/2004; Mack 2007)
     grating = np.zeros((64, 64), dtype=np.float32)
     for c in range(0, 64, 12):
         grating[:, c : c + 6] = 1.0
@@ -367,11 +371,18 @@ def suite_3_mrc_safety(layouts: List[LayoutSpec]) -> Dict[str, Any]:
             opc_rects = apply_opc_recipe(lay, rec, enforce_mrc=True)
             total_checks += 1
 
-            # 1. Minimum feature width rule (24 nm main, 12 nm assist)
+            # 1. Minimum feature width rule (min(24 nm, target CD) EUV-safe main floor, 12 nm assist)
+            main_idx = 0
             for rf in opc_rects:
-                min_w = 24.0 if rf.role == "main" else 12.0
-                assert rf.width >= min_w - 1e-6 and rf.height >= min_w - 1e-6, (
-                    f"MRC min-width violated on {lay.name}/{rname}: {rf}"
+                if rf.role == "main":
+                    orig = lay.rects[main_idx]
+                    main_idx += 1
+                    min_w = min(24.0, orig.width)
+                    min_h = min(24.0, orig.height)
+                else:
+                    min_w = min_h = 12.0
+                assert rf.width >= min_w - 1e-6 and rf.height >= min_h - 1e-6, (
+                    f"MRC min-width violated on {lay.name}/{rname}: {rf} (floor {min_w}x{min_h})"
                 )
 
             # 2. SRAF printability width cap & clearance from all main/assist chrome
@@ -678,7 +689,8 @@ def main() -> None:
         "references": [
             "Hopkins (1953) Proc. R. Soc. Lond. A 217(1130):408-432 · DOI: 10.1098/rspa.1953.0071",
             "Mack (2007) Fundamental Principles of Optical Lithography, Wiley · ISBN: 978-0-470-01893-4",
-            "Flagello et al. (2004) Proc. SPIE 5377 — High-NA Vector Polarization in Immersion Lithography",
+            "Flagello, Mulkens, & Wagner (2000) Proc. SPIE 4000:172-183 · DOI: 10.1117/12.388983",
+            "Flagello et al. (2004) Proc. SPIE 5377:21-33 — Optical lithography in the sub-50-nm regime · DOI: 10.1117/12.535432",
             "Poonawala & Milanfar (2007) IEEE TIP 16(3):774-788 · DOI: 10.1109/TIP.2006.891332",
             "Banerjee, Li, & Nassif (2013) IEEE/ACM ICCAD Mask Optimization Contest · DOI: 10.1109/ICCAD.2013.6691131",
             "Zheng et al. (2023) LithoBench, NeurIPS 2023 · DOI: 10.52202/075280-1315",

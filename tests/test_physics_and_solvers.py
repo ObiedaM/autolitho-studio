@@ -25,6 +25,7 @@ import copy
 import importlib.util
 import sys
 import tempfile
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -33,11 +34,16 @@ REPO = Path(__file__).resolve().parent.parent
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
+import backend.app as app_mod
 from backend.app import (
     ICCAD_BENCH_DIR,
     LATEST_SIM_STATE,
     CutlineRequest,
+    LoadPulledGdsRequest,
+    _apply_daemon_opc_rects,
     _serialize_layout,
+    api_batch_load_pulled_gds,
+    api_health,
     api_metrology_cutline,
 )
 from backend.engines.local_physics import LocalOpticalEngine
@@ -45,11 +51,13 @@ from backend.gds_io import parse_gds_bytes, parse_glp_text
 from backend.gds_writer import write_gds
 from backend.layouts.library import (
     BENCHMARK_LAYOUTS,
+    LayoutSpec,
+    RectFeature,
     get_layout,
     rasterize_rects,
     recommend_exposure_for_layout,
 )
-from backend.metrics import evaluate_lithography
+from backend.metrics import evaluate_lithography, safe_pct_reduction
 from backend.optimizers.opc_recipe import OPCRecipe, apply_opc_recipe
 from backend.optimizers.solvers import run_adaptive_opc, run_gradient_ilt, run_gwo_opc, run_smo_gwo
 
@@ -237,9 +245,149 @@ def test_cutline_nils_and_solvers() -> None:
     )
 
 
+def test_v64_hardening_regression_fixes() -> None:
+    """Verify all 5 v6.4.0 audit regression fixes:
+    1. api_batch_load_pulled_gds uses window_nm_override (no TypeError).
+    2. safe_pct_reduction guards base <= 1e-6 (eliminates -1.95B% and false +100% when base_pvb == 0.0).
+    3. _apply_daemon_opc_rects matches batch_daemon._apply_simple_opc MRC geometry 1:1 on M1_test4 & elbow.
+    4. aerial_to_resist(soft=True) is float32 overflow-free at I=5.0, dose=2.0.
+    5. Sub-24 nm EUV features (16 nm lines) are preserved at bias=0 without bloating to 24 nm, and /api/health == 6.4.0.
+    """
+    bd = _load_batch_daemon()
+    eng = LocalOpticalEngine(grid_size=64)
+
+    # 1. api_batch_load_pulled_gds window_nm_override fix (isolated temp dir so repo data/ stays clean)
+    with tempfile.TemporaryDirectory() as td:
+        tmp_batches = Path(td) / "batches"
+        tmp_batch_dir = tmp_batches / "srv_batch_unit01"
+        tmp_batch_dir.mkdir(parents=True, exist_ok=True)
+        lay_bar = get_layout("isolated_bar")
+        gds_fp = tmp_batch_dir / "isolated_bar_opt.gds"
+        write_gds(gds_fp, lay_bar.rects, target_rects=lay_bar.rects)
+
+        orig_batches_dir = app_mod.BATCHES_DIR
+        orig_custom_file = app_mod.CUSTOM_LAYOUTS_FILE
+        orig_custom_keys = set(app_mod.CUSTOM_LAYOUTS.keys())
+        try:
+            app_mod.BATCHES_DIR = tmp_batches
+            app_mod.CUSTOM_LAYOUTS_FILE = Path(td) / "custom_layouts.json"
+            resp = api_batch_load_pulled_gds(
+                "srv_batch_unit01",
+                LoadPulledGdsRequest(gds_file="isolated_bar_opt.gds", window_nm=1600.0),
+            )
+            assert resp["ok"] is True
+            assert resp["layout"]["window_nm"] == 1600.0
+        finally:
+            app_mod.BATCHES_DIR = orig_batches_dir
+            app_mod.CUSTOM_LAYOUTS_FILE = orig_custom_file
+            for k in list(app_mod.CUSTOM_LAYOUTS.keys()):
+                if k not in orig_custom_keys:
+                    del app_mod.CUSTOM_LAYOUTS[k]
+
+    # 2. Safe percentage-reduction helper (base == 0.0 -> 0.0, never -1.95B% or +100%)
+    assert safe_pct_reduction(0.0, 19.53) == 0.0
+    assert safe_pct_reduction(0.0, 0.0) == 0.0
+    assert safe_pct_reduction(1e-7, 5.0) == 0.0
+    assert safe_pct_reduction(100.0, 60.0) == 40.0
+    assert safe_pct_reduction(50.0, 55.0) == -10.0
+    assert bd._safe_pct_reduction(0.0, 19.53) == 0.0
+    assert bd._safe_pct_reduction(0.0, 0.0) == 0.0
+
+    # Also verify solver end-to-end when baseline PVBand == 0.0 (zero defocus & zero dose delta)
+    zero_pw_lay = copy.deepcopy(get_layout("isolated_bar"))
+    zero_pw_lay.defocus_delta_nm = 0.0
+    zero_pw_lay.dose_delta_pct = 0.0
+    r_zpw = run_adaptive_opc(zero_pw_lay, eng, iterations=2)
+    assert r_zpw.baseline.metrics.pvband_pct == 0.0
+    assert r_zpw.pvband_reduction_pct == 0.0, f"Zero-PVBand baseline emitted bad pct: {r_zpw.pvband_reduction_pct}"
+
+    # 3. _apply_daemon_opc_rects exact 1:1 MRC parity with batch_daemon._apply_simple_opc on M1_test4 & elbow
+    m1_4, _ = parse_glp_text((ICCAD_BENCH_DIR / "M1_test4.glp").read_text(errors="ignore"), name="M1_test4", window_nm=1600.0)
+    rec4 = recommend_exposure_for_layout(m1_4)
+    for k in ("wavelength_nm", "na", "immersion_index", "source_type", "sigma_outer", "sigma_inner", "pole_angle_deg", "polarization", "defocus_delta_nm"):
+        setattr(m1_4, k, rec4[k])
+    s4 = _serialize_layout(m1_4)
+    opt4 = {"wavelength_nm": m1_4.wavelength_nm, "na": m1_4.na}
+    stress_rec = {"edge_bias_nm": 40.0, "serif_size_nm": 80.0, "serif_offset_nm": 30.0, "mousebite_size_nm": 40.0, "mousebite_offset_nm": 30.0}
+    d_rects = bd._apply_simple_opc(s4, stress_rec, opt4)
+    a_rects = _apply_daemon_opc_rects(s4, stress_rec, opt4)
+    assert len(a_rects) == len(d_rects), f"Rect count diverged: app={len(a_rects)} vs daemon={len(d_rects)}"
+    for ar, dr in zip(a_rects, d_rects):
+        assert ar.name == dr["name"] and ar.role == dr["role"] and ar.polarity == dr["polarity"]
+        assert abs(ar.cx - dr["cx"]) < 1e-6 and abs(ar.cy - dr["cy"]) < 1e-6
+        assert abs(ar.width - dr["width"]) < 1e-6 and abs(ar.height - dr["height"]) < 1e-6
+    assert a_rects[0].width < 460.0, f"M1_test4 main0_w was not MRC-capped: {a_rects[0].width}"
+
+    # Mousebite open-mouth parity on elbow
+    s_elb = _serialize_layout(get_layout("l_bend_elbow"))
+    opt_elb = {"wavelength_nm": 405.0, "na": 0.40}
+    mb_rec = {"edge_bias_nm": 20.0, "serif_size_nm": 90.0, "serif_offset_nm": 15.0, "mousebite_size_nm": 100.0, "mousebite_offset_nm": 80.0}
+    d_elb = bd._apply_simple_opc(s_elb, mb_rec, opt_elb)
+    a_elb = _apply_daemon_opc_rects(s_elb, mb_rec, opt_elb)
+    assert len(a_elb) == len(d_elb)
+    for ar, dr in zip(a_elb, d_elb):
+        assert abs(ar.cx - dr["cx"]) < 1e-6 and abs(ar.cy - dr["cy"]) < 1e-6
+        assert abs(ar.width - dr["width"]) < 1e-6 and abs(ar.height - dr["height"]) < 1e-6
+
+    # 4. aerial_to_resist(soft=True) overflow-free at I=5.0, dose=2.0 (float32 exp guard)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        soft_hi = eng.aerial_to_resist(np.full((16, 16), 5.0, dtype=np.float32), dose_scale=2.0, threshold=0.30, soft=True)
+        soft_lo = eng.aerial_to_resist(np.zeros((16, 16), dtype=np.float32), dose_scale=1.0, threshold=5.0, soft=True)
+    overflow_warns = [w for w in caught if issubclass(w.category, RuntimeWarning)]
+    assert len(overflow_warns) == 0, f"Unexpected RuntimeWarning in aerial_to_resist(soft=True): {overflow_warns}"
+    assert np.all(np.isfinite(soft_hi)) and float(soft_hi.min()) >= 0.0 and float(soft_hi.max()) < 1e-6
+    assert np.all(np.isfinite(soft_lo)) and float(soft_lo.min()) > 0.999999 and float(soft_lo.max()) <= 1.0
+
+    # 5. EUV 16 nm zero-bias preservation across apply_opc_recipe, batch_daemon & _apply_daemon_opc_rects
+    euv_lay = LayoutSpec(
+        id="euv_16nm_lines",
+        name="EUV 16nm Twin Lines",
+        category="EUV",
+        description="Two 16 nm EUV lines separated by a 24 nm gap",
+        window_nm=200.0,
+        wavelength_nm=13.5,
+        na=0.55,
+        dose_nominal=45.0,
+        defocus_delta_nm=35.0,
+        dose_delta_pct=8.0,
+        epe_spec_nm=3.0,
+        rects=[
+            RectFeature("line0", cx=-20.0, cy=0.0, width=16.0, height=120.0, polarity=1, role="main"),
+            RectFeature("line1", cx=20.0, cy=0.0, width=16.0, height=120.0, polarity=1, role="main"),
+        ],
+    )
+    euv_opc = apply_opc_recipe(euv_lay, OPCRecipe(edge_bias_nm=0.0), enforce_mrc=True)
+    assert all(r.width == 16.0 and r.height == 120.0 for r in euv_opc), f"EUV 16nm bloated in opc_recipe: {euv_opc}"
+    euv_gap = (euv_opc[1].cx - 0.5 * euv_opc[1].width) - (euv_opc[0].cx + 0.5 * euv_opc[0].width)
+    assert abs(euv_gap - 24.0) < 1e-6, f"EUV 24nm gap collapsed to {euv_gap}"
+
+    s_euv = _serialize_layout(euv_lay)
+    opt_euv = {"wavelength_nm": 13.5, "na": 0.55}
+    d_euv = bd._apply_simple_opc(s_euv, {"edge_bias_nm": 0.0}, opt_euv)
+    a_euv = _apply_daemon_opc_rects(s_euv, {"edge_bias_nm": 0.0}, opt_euv)
+    assert all(r["width"] == 16.0 for r in d_euv), f"EUV 16nm bloated in batch_daemon: {d_euv}"
+    assert all(r.width == 16.0 for r in a_euv), f"EUV 16nm bloated in _apply_daemon_opc_rects: {a_euv}"
+
+    # Verify DUV/193i >= 24 nm target still respects 24 nm min floor under extreme negative bias
+    m1_neg = apply_opc_recipe(get_layout("m1_193i_45nm"), OPCRecipe(edge_bias_nm=-80.0), enforce_mrc=True)
+    assert all(r.width >= 24.0 and r.height >= 24.0 for r in m1_neg)
+
+    # 6. /api/health version parity == 6.4.0
+    health = api_health()
+    assert health["version"] == "6.4.0", f"Expected /api/health version 6.4.0, got {health['version']}"
+    assert app_mod.app.version == "6.4.0"
+
+    print(
+        "[PASS] 5. v6.4.0 hardening fixes (load-gds window_nm_override, safe_pct_reduction zero-PVB, "
+        f"M1_test4 daemon MRC parity w={a_rects[0].width:.2f}nm, soft resist overflow-free, EUV 16nm preserved, health={health['version']})"
+    )
+
+
 if __name__ == "__main__":
     test_optical_physics_and_adjoint_gradient()
     test_metrics_invariants()
     test_opc_gds_and_automatch_parity()
     test_cutline_nils_and_solvers()
+    test_v64_hardening_regression_fixes()
     print("\nALL AUTOLITHO PHYSICS & SOLVER VERIFICATION TESTS PASSED!")

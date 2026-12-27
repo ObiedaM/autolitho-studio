@@ -28,6 +28,7 @@ from ..engines.local_physics import LocalOpticalEngine, SimOutput
 from ..engines.slitho_ssh import SLithoSSHEngine
 from ..layouts.library import BENCHMARK_LAYOUTS, LayoutSpec, get_layout
 from ..live_console import console_bus
+from ..metrics import safe_pct_reduction
 from ..optimizers.opc_recipe import OPCRecipe, PARAM_BOUNDS, PARAM_NAMES, apply_opc_recipe
 from ..optimizers.solvers import (
     OptimizationResult,
@@ -439,10 +440,6 @@ class SelfImprovingLithoAgent:
             evals_added=total_evals,
         )
 
-        base_sc = max(baseline.metrics.composite_score, 1e-6)
-        base_epe = max(baseline.metrics.epe_mean_nm, 1e-6)
-        base_pvb = max(baseline.metrics.pvband_pct, 1e-6)
-
         return OptimizationResult(
             layout_id=layout.id,
             optimizer="AutoLitho Agentic AI (Closed-Loop OPC)",
@@ -453,9 +450,9 @@ class SelfImprovingLithoAgent:
             history=history,
             total_evals=total_evals,
             total_sec=round(time.time() - t0, 3),
-            improvement_pct=round(100.0 * (base_sc - best_out.metrics.composite_score) / base_sc, 2),
-            epe_reduction_pct=round(100.0 * (base_epe - best_out.metrics.epe_mean_nm) / base_epe, 2),
-            pvband_reduction_pct=round(100.0 * (base_pvb - best_out.metrics.pvband_pct) / base_pvb, 2),
+            improvement_pct=safe_pct_reduction(baseline.metrics.composite_score, best_out.metrics.composite_score),
+            epe_reduction_pct=safe_pct_reduction(baseline.metrics.epe_mean_nm, best_out.metrics.epe_mean_nm),
+            pvband_reduction_pct=safe_pct_reduction(baseline.metrics.pvband_pct, best_out.metrics.pvband_pct),
         )
 
     def run_recursive_self_improvement(
