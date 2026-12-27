@@ -897,7 +897,17 @@ async function runManualSim(overrideRecipe = null, silentBusy = false) {
     }
     updatePanels(data.panels);
     const hasDiffBase = data.baseline_metrics && data.baseline_metrics.composite_score !== data.metrics.composite_score;
-    renderKpis(data.metrics, hasDiffBase ? data.baseline_metrics : null);
+    const simExtra = hasDiffBase ? {
+      improvement_pct: data.baseline_metrics.composite_score > 1e-6
+        ? (100 * (data.baseline_metrics.composite_score - data.metrics.composite_score)) / data.baseline_metrics.composite_score : 0,
+      epe_reduction_pct: data.baseline_metrics.epe_mean_nm > 1e-6
+        ? (100 * (data.baseline_metrics.epe_mean_nm - data.metrics.epe_mean_nm)) / data.baseline_metrics.epe_mean_nm : 0,
+      pvband_reduction_pct: data.baseline_metrics.pvband_pct > 1e-6
+        ? (100 * (data.baseline_metrics.pvband_pct - data.metrics.pvband_pct)) / data.baseline_metrics.pvband_pct : 0,
+      total_evals: 1,
+      total_sec: data.metrics.runtime_sec,
+    } : {};
+    renderKpis(data.metrics, hasDiffBase ? data.baseline_metrics : null, simExtra);
     renderHotspots(data.metrics);
     renderDimensionsTable(data.mask_rects || data.layout?.rects || [], data.layout.window_nm);
     updateScaleBars(data.layout.window_nm);

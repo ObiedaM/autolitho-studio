@@ -78,7 +78,14 @@ class OpenILTEngine:
         else:
             cmd = [str(DEFAULT_LOCAL_OPENILT_PY), str(self.runner_script), str(DEFAULT_LOCAL_OPENILT_REPO)]
             console_bus.emit("OPENILT", f"[Local] $ openilt_runner.py {DEFAULT_LOCAL_OPENILT_REPO} (iters={iterations})")
-            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
             stderr_lines = []
 
             def _pump():
