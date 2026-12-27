@@ -186,11 +186,16 @@ def parse_gds_bytes(
     cy0 = (min_y + max_y) / 2.0
     span = max(max_x - min_x, max_y - min_y, 100.0)
 
-    # Default window = 1.6x layout span (gives clean optical surround margin)
+    # Default window = 1.55x layout span (capped at 12,000 nm clip scale so huge full-die GDS files auto-fit cleanly!)
     natural_win = round(max(span * 1.55, 600.0), 1)
-    window_nm = float(window_nm_override) if (window_nm_override and window_nm_override > 0) else natural_win
-    # Rescale polygon coordinates smoothly if user overrides physical window size
-    coord_scale = (window_nm / natural_win) if (window_nm_override and window_nm_override > 0 and span > window_nm * 0.92) else 1.0
+    if window_nm_override and window_nm_override > 0:
+        window_nm = float(min(max(window_nm_override, 400.0), 12000.0))
+    elif natural_win > 12000.0:
+        window_nm = 3200.0
+    else:
+        window_nm = natural_win
+    # Rescale polygon coordinates smoothly whenever raw span exceeds the optical clip window
+    coord_scale = (window_nm / natural_win) if (span > window_nm * 0.92 or natural_win > 12000.0) else 1.0
 
     centered_polys = [
         [((x - cx0) * coord_scale, (y - cy0) * coord_scale) for x, y in poly]

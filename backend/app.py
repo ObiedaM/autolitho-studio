@@ -1454,6 +1454,10 @@ def api_benchmark_local_vs_slitho(req: EngineBenchmarkRequest) -> Dict[str, Any]
 def _run_batch_single_job(job: Dict[str, Any]) -> Dict[str, Any]:
     opt_dict = dict(job.get("optics") or {}) or None
     template_slo = opt_dict.pop("template_slo", None) if opt_dict else None
+    # Never overwrite per-mask physical window_nm or epe_spec_nm with another mask's Work-tab settings!
+    if opt_dict:
+        opt_dict.pop("window_nm", None)
+        opt_dict.pop("epe_spec_nm", None)
     if job.get("auto_exposure_per_mask"):
         base_lay = resolve_layout(job["layout_id"])
         rec = recommend_exposure_for_layout(base_lay)
@@ -1488,6 +1492,7 @@ async def api_batch_upload_many(
     """Upload multiple .gds, .glp, .png, or .bmp masks at once for an overnight batch queue."""
     imported = []
     errors = []
+    safe_win = float(window_nm) if (200.0 <= float(window_nm) <= 12000.0) else 3200.0
     for f in files:
         fname = f.filename or "mask"
         ext = Path(fname).suffix.lower()
@@ -1497,11 +1502,11 @@ async def api_batch_upload_many(
             if not raw:
                 raise ValueError("Empty file")
             if ext in (".gds", ".gds2", ".gdsii"):
-                spec, meta = parse_gds_bytes(raw, name=stem, window_nm_override=window_nm)
+                spec, meta = parse_gds_bytes(raw, name=stem, window_nm_override=safe_win)
             elif ext == ".glp":
-                spec, meta = parse_glp_text(raw.decode("utf-8", errors="ignore"), name=stem, window_nm=window_nm)
+                spec, meta = parse_glp_text(raw.decode("utf-8", errors="ignore"), name=stem, window_nm=safe_win)
             else:
-                spec, meta = parse_image_bytes(raw, name=stem, window_nm=window_nm, invert=invert)
+                spec, meta = parse_image_bytes(raw, name=stem, window_nm=safe_win, invert=invert)
             CUSTOM_LAYOUTS[spec.id] = spec
             imported.append({"id": spec.id, "name": spec.name, "rects": meta.get("rect_count", len(spec.rects))})
         except Exception as exc:
@@ -1518,6 +1523,8 @@ def api_batch_start(req: BatchStartRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="Select at least one mask layout for the overnight batch.")
     solvers = req.solvers or ["agentic_opc"]
     opt_dict = req.optics.model_dump(exclude_none=True) if req.optics else {}
+    opt_dict.pop("window_nm", None)
+    opt_dict.pop("epe_spec_nm", None)
     exp_label = (
         "Per-Mask Smart Auto-Exposure (Rayleigh + Orientation)"
         if req.auto_exposure_per_mask
@@ -1743,10 +1750,13 @@ def api_batch_remote_start(req: BatchStartRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail="server_worker/batch_daemon.py missing.")
 
     opt_dict = req.optics.model_dump(exclude_none=True) if req.optics else {}
+    # Each queued mask MUST preserve its own physical window_nm and epe_spec_nm (never inherit a giant Work-tab window!)
+    opt_dict.pop("window_nm", None)
+    opt_dict.pop("epe_spec_nm", None)
     layouts_ser = []
     for lid in req.layout_ids:
         try:
-            spec = resolve_layout(lid, opt_dict or None)
+            spec = resolve_layout(lid, None if req.auto_exposure_per_mask else (opt_dict or None))
             layouts_ser.append(_serialize_layout(spec))
         except KeyError:
             continue
@@ -1932,18 +1942,25 @@ def _hydrate_pulled_server_batch(batch_id: str, local_batch: Dict[str, Any]) -> 
                 )
                 for ri, r in enumerate(lay_dict["rects"])
             ]
+            # Guard against legacy batches where a giant Work-tab window_nm (>6x actual polygon span) hid the mask!
+            raw_win = float(item_opt.get("window_nm") or lay_dict.get("window_nm") or 3200.0)
+            max_abs = max((max(abs(r.cx) + r.width / 2.0, abs(r.cy) + r.height / 2.0) for r in rects), default=800.0)
+            nat_win = round(max(600.0, max_abs * 2.0 * 1.45), 1)
+            safe_win = nat_win if (raw_win > max(nat_win * 2.5, 6400.0) or raw_win < max_abs * 1.8) else raw_win
+            raw_epe = float(item_opt.get("epe_spec_nm") or lay_dict.get("epe_spec_nm") or 45.0)
+            safe_epe = round(max(12.0, min(60.0, safe_win * 0.015)), 1) if raw_epe > safe_win * 0.25 else raw_epe
             lay_spec = LayoutSpec(
                 id=lid,
                 name=str(lay_dict.get("name") or it.get("layout_name") or lid),
                 category=str(lay_dict.get("category") or "Pulled Server Mask"),
                 description=str(lay_dict.get("description") or ""),
-                window_nm=float(item_opt.get("window_nm") or lay_dict.get("window_nm") or 3200.0),
+                window_nm=safe_win,
                 wavelength_nm=float(item_opt.get("wavelength_nm") or lay_dict.get("wavelength_nm") or 405.0),
                 na=float(item_opt.get("na") or lay_dict.get("na") or 0.40),
                 dose_nominal=float(item_opt.get("dose_nominal") or lay_dict.get("dose_nominal") or 45.0),
                 defocus_delta_nm=float(item_opt.get("defocus_delta_nm") or lay_dict.get("defocus_delta_nm") or 220.0),
                 dose_delta_pct=float(item_opt.get("dose_delta_pct") or lay_dict.get("dose_delta_pct") or 8.0),
-                epe_spec_nm=float(item_opt.get("epe_spec_nm") or lay_dict.get("epe_spec_nm") or 50.0),
+                epe_spec_nm=safe_epe,
                 source_type=str(item_opt.get("source_type") or lay_dict.get("source_type") or "conventional"),
                 sigma_outer=float(item_opt.get("sigma_outer") or lay_dict.get("sigma_outer") or 0.65),
                 sigma_inner=float(item_opt.get("sigma_inner") or lay_dict.get("sigma_inner") or 0.35),

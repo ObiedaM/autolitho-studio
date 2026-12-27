@@ -282,6 +282,7 @@ function toggleManualOpcDock(forceOpen = null) {
 function updateTelemetryUI(info) {
   const online = Boolean(info && info.connected && info.slitho_ready);
   state.serverOnline = online;
+  if (online) hideOfflineToast();
 
   $("serverDot").className = "status-dot " + (online ? "dot-ok" : "dot-warn");
   $("slithoDot").className = "status-dot " + (online ? "dot-ok" : "dot-muted");
@@ -809,11 +810,12 @@ async function runManualSim(overrideRecipe = null, silentBusy = false) {
     );
   }
   try {
+    const useEngine = (silentBusy && state.engineMode === "slitho" && !state.serverOnline) ? "local" : state.engineMode;
     const data = await apiFetch("/api/simulate", {
       method: "POST",
       body: JSON.stringify({
         layout_id: state.selectedLayoutId,
-        engine_mode: state.engineMode,
+        engine_mode: useEngine,
         recipe,
         optics,
       }),
@@ -834,7 +836,7 @@ async function runManualSim(overrideRecipe = null, silentBusy = false) {
     setBusy(false, `Simulated ${data.layout.name} in ${data.metrics.runtime_sec}s on ${data.engine_name}.`);
   } catch (err) {
     setBusy(false, `Simulation failed: ${err.message}`, true);
-    if (state.engineMode === "slitho") {
+    if (state.engineMode === "slitho" && !silentBusy) {
       showOfflineToast(`S-Litho unreachable (${err.message.slice(0, 70)}). Switch to Local Optical?`, () => runManualSim(overrideRecipe, false));
     }
   }
@@ -1782,7 +1784,13 @@ async function init() {
     drawPupilCanvas();
     startConsoleStream();
     drawSvgChart("convChart", []);
-    await Promise.all([probeServer(), runManualSim({})]);
+    await probeServer();
+    if (state.engineMode === "slitho" && !state.serverOnline) {
+      // Quietly simulate initial preview on Local Optical without popping up an annoying startup modal
+      await runManualSim({}, true);
+    } else {
+      await runManualSim({}, true);
+    }
   } catch (err) {
     setBusy(false, `Startup error: ${err.message}`, true);
   }
