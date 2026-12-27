@@ -11,6 +11,7 @@ Computes real industry-standard computational lithography metrics (OpenILT / ICC
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, asdict, field
 from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
@@ -19,7 +20,7 @@ from scipy import ndimage
 
 @dataclass
 class Hotspot:
-    kind: str           # CORNER_ROUNDING | LINE_END_PULLBACK | INNER_BRIDGING | PINCHING | HIGH_PVBAND | CD_BIAS
+    kind: str           # BRIDGING_SHORT | PINCHING_OPEN | SRAF_PRINTING | CORNER_ROUNDING | LINE_END_PULLBACK | INNER_BRIDGING | HIGH_PVBAND | CD_BIAS
     severity: float     # 0..1 normalized severity
     x_nm: float
     y_nm: float
@@ -50,6 +51,11 @@ class LithoMetrics:
     hotspots: List[Hotspot] = field(default_factory=list)
     engine_name: str = "local"
     runtime_sec: float = 0.0
+    bridging_count: int = 0
+    pinching_count: int = 0
+    sraf_print_count: int = 0
+    pw_topology_errors: int = 0
+    topology_ok: bool = True
 
     def to_dict(self) -> Dict[str, Any]:
         d = asdict(self)
@@ -61,6 +67,152 @@ def _extract_boundary_mask(binary: np.ndarray) -> np.ndarray:
     bw = binary >= 0.5
     eroded = ndimage.binary_erosion(bw, structure=np.ones((3, 3)))
     return bw & (~eroded)
+
+
+def _check_wafer_topology(
+    t_bin: np.ndarray,
+    w_bw: np.ndarray,
+    window_nm: float,
+    check_sraf_printing: bool = True,
+) -> Tuple[int, int, int, List[Hotspot]]:
+    """Industrial Lithography Rule Check (LRC) for catastrophic topology defects (ICCAD 2013 / Calibre LFD).
+
+    Uses 8-connected component homotopy comparison between target nets T_1..T_K and printed wafer
+    components W_1..W_M to detect:
+      1. BRIDGING_SHORT: one wafer component merges >= 2 distinct target nets (electrical short circuit).
+      2. PINCHING_OPEN:  a target net vanishes (<15% area printed) or splits into >= 2 wafer pieces (open circuit).
+      3. SRAF_PRINTING:  an isolated printed wafer island (>= 4 px) appears outside a 2-px halo around target.
+    """
+    h, grid_w = t_bin.shape
+    px_nm = window_nm / float(grid_w)
+    half = window_nm / 2.0
+    struct8 = np.ones((3, 3), dtype=np.int32)
+
+    t_bw = t_bin >= 0.5
+    t_lbl, n_t = ndimage.label(t_bw, structure=struct8)
+    valid_t_ids: List[int] = []
+    t_areas: Dict[int, int] = {}
+    for tid in range(1, n_t + 1):
+        area = int(np.sum(t_lbl == tid))
+        if area >= 3:
+            valid_t_ids.append(tid)
+            t_areas[tid] = area
+
+    if not valid_t_ids:
+        return 0, 0, 0, []
+
+    w_lbl, n_w = ndimage.label(w_bw, structure=struct8)
+    topo_hotspots: List[Hotspot] = []
+    bridging_count = 0
+    pinching_count = 0
+    sraf_print_count = 0
+
+    def _rc_to_nm(r: float, c: float) -> Tuple[float, float]:
+        return (round(-half + (c + 0.5) * px_nm, 1), round(half - (r + 0.5) * px_nm, 1))
+
+    # 1. Bridging (Short-Circuit): one printed wafer component touches >= 2 distinct target nets
+    for wid in range(1, n_w + 1):
+        w_mask = (w_lbl == wid)
+        hit_tids: List[int] = []
+        for tid in valid_t_ids:
+            ov = int(np.sum(w_mask & (t_lbl == tid)))
+            min_ov = 1 if t_areas[tid] < 8 else 2
+            if ov >= min_ov:
+                hit_tids.append(tid)
+        if len(hit_tids) >= 2:
+            n_shorts = len(hit_tids) - 1
+            bridging_count += n_shorts
+            # Pinpoint bridge pixel inside (w_mask & ~t_bw) minimizing d(T_a) + d(T_b)
+            bridge_px = w_mask & (~t_bw)
+            if np.any(bridge_px):
+                d_a = ndimage.distance_transform_edt(t_lbl != hit_tids[0])
+                d_b = ndimage.distance_transform_edt(t_lbl != hit_tids[1])
+                score_map = np.where(bridge_px, d_a + d_b, 1e9)
+                r, c = np.unravel_index(int(np.argmin(score_map)), score_map.shape)
+                gap_est = float(d_a[r, c] + d_b[r, c]) * px_nm
+            else:
+                coords = np.argwhere(w_mask)
+                r, c = coords[len(coords) // 2]
+                gap_est = 2.0 * px_nm
+            x_nm, y_nm = _rc_to_nm(float(r), float(c))
+            topo_hotspots.append(Hotspot(
+                kind="BRIDGING_SHORT",
+                severity=1.0,
+                x_nm=x_nm,
+                y_nm=y_nm,
+                error_nm=round(max(gap_est, px_nm), 1),
+                recommendation=f"Catastrophic electrical short ({len(hit_tids)} separate wires merged) — reduce positive bias/serifs near gap or apply negative bias",
+            ))
+
+    # 2. Pinching / Open-Circuit: a target net vanishes or splits into >= 2 disconnected wafer pieces
+    for tid in valid_t_ids:
+        t_mask = (t_lbl == tid)
+        t_area = t_areas[tid]
+        ov_total = int(np.sum(t_mask & w_bw))
+        if ov_total < max(1, int(0.15 * t_area)):
+            pinching_count += 1
+            coords = np.argwhere(t_mask)
+            r, c = np.mean(coords, axis=0)
+            x_nm, y_nm = _rc_to_nm(float(r), float(c))
+            topo_hotspots.append(Hotspot(
+                kind="PINCHING_OPEN",
+                severity=1.0,
+                x_nm=x_nm,
+                y_nm=y_nm,
+                error_nm=round(math.sqrt(t_area) * px_nm, 1),
+                recommendation="Catastrophic open/vanished wire — increase positive edge bias, hammerhead, or check scanner Rayleigh NA/λ",
+            ))
+            continue
+
+        # Check if this single target net broke across >= 2 distinct printed wafer components
+        w_ids_in_t, counts = np.unique(w_lbl[t_mask], return_counts=True)
+        min_piece = max(2, int(0.05 * t_area))
+        sig_wids = [int(wid) for wid, cnt in zip(w_ids_in_t, counts) if wid > 0 and cnt >= min_piece]
+        if len(sig_wids) >= 2:
+            n_breaks = len(sig_wids) - 1
+            pinching_count += n_breaks
+            break_px = t_mask & (~w_bw)
+            if np.any(break_px):
+                d_a = ndimage.distance_transform_edt(w_lbl != sig_wids[0])
+                d_b = ndimage.distance_transform_edt(w_lbl != sig_wids[1])
+                score_map = np.where(break_px, d_a + d_b, 1e9)
+                r, c = np.unravel_index(int(np.argmin(score_map)), score_map.shape)
+                gap_est = float(d_a[r, c] + d_b[r, c]) * px_nm
+            else:
+                coords = np.argwhere(t_mask)
+                r, c = np.mean(coords, axis=0)
+                gap_est = 2.0 * px_nm
+            x_nm, y_nm = _rc_to_nm(float(r), float(c))
+            topo_hotspots.append(Hotspot(
+                kind="PINCHING_OPEN",
+                severity=1.0,
+                x_nm=x_nm,
+                y_nm=y_nm,
+                error_nm=round(max(gap_est, px_nm), 1),
+                recommendation=f"Catastrophic line break (continuous wire split into {len(sig_wids)} pieces) — increase positive bias or relieve over-deep mousebite",
+            ))
+
+    # 3. SRAF Printing (unwanted stray silicon islands outside a 2-pixel halo around target)
+    if check_sraf_printing and n_w > 0:
+        t_halo = ndimage.binary_dilation(t_bw, structure=struct8, iterations=2)
+        for wid in range(1, n_w + 1):
+            w_mask = (w_lbl == wid)
+            area = int(np.sum(w_mask))
+            if area >= 4 and not np.any(w_mask & t_halo):
+                sraf_print_count += 1
+                coords = np.argwhere(w_mask)
+                r, c = np.mean(coords, axis=0)
+                x_nm, y_nm = _rc_to_nm(float(r), float(c))
+                topo_hotspots.append(Hotspot(
+                    kind="SRAF_PRINTING",
+                    severity=0.95,
+                    x_nm=x_nm,
+                    y_nm=y_nm,
+                    error_nm=round(math.sqrt(area) * px_nm, 1),
+                    recommendation="Sub-resolution assist feature printed on silicon — reduce SRAF width below 0.55×Rayleigh or shift outward",
+                ))
+
+    return bridging_count, pinching_count, sraf_print_count, topo_hotspots
 
 
 def evaluate_lithography(
@@ -141,6 +293,25 @@ def evaluate_lithography(
     # Penalize excessive fragmentation or tiny sub-resolution noise
     mrc_penalty = max(0.0, float(mrc_shots - 12)) * 0.15
 
+    # 4b. Industrial LRC Catastrophic Topology Check (Bridging Shorts, Pinching Opens, SRAF Printing)
+    bridging_count, pinching_count, sraf_print_count, topo_hotspots = _check_wafer_topology(
+        t_bin, w_bw, window_nm, check_sraf_printing=True
+    )
+    # Process-window corner topology check: high-dose/defocus bridging (w_max) & low-dose pinching (w_min)
+    pw_b_max, _, _, _ = _check_wafer_topology(t_bin, w_max >= 0.5, window_nm, check_sraf_printing=False)
+    _, pw_p_min, _, _ = _check_wafer_topology(t_bin, w_min >= 0.5, window_nm, check_sraf_printing=False)
+    pw_topology_errors = max(0, pw_b_max - bridging_count) + max(0, pw_p_min - pinching_count)
+    topology_ok = (bridging_count == 0) and (pinching_count == 0) and (sraf_print_count == 0)
+
+    # Heavy catastrophic topology penalty (ICCAD 2013 / Calibre LRC): prevents any solver from
+    # accepting a short-circuited or broken-wire mask to chase marginal average EPE improvements!
+    topo_penalty = (
+        80.0 * float(bridging_count)
+        + 80.0 * float(pinching_count)
+        + 45.0 * float(sraf_print_count)
+        + 18.0 * float(pw_topology_errors)
+    )
+
     # 5. Composite score (transparent, scale-invariant, strictly lower = better)
     composite_score = (
         w["l2"] * l2_pct
@@ -148,12 +319,13 @@ def evaluate_lithography(
         + 0.35 * (epe_max_nm / max(epe_spec_nm, 1.0)) * 12.0
         + w["pvband"] * pvband_pct
         + w["mrc"] * mrc_penalty * 10.0
+        + topo_penalty
     )
 
-    passed_spec = (epe_violations == 0) and (l2_pct < 6.0) and (pvband_pct < 22.0)
+    passed_spec = (epe_violations == 0) and (l2_pct < 6.0) and (pvband_pct < 22.0) and topology_ok
 
     # 6. Automated Spatial Hotspot Classification
-    hotspots: List[Hotspot] = []
+    hotspots: List[Hotspot] = list(topo_hotspots)
     if len(edge_coords) > 0:
         # Local target fill ratio in a 9x9 window around each edge point distinguishes:
         # - fill < 0.32 -> outer corner or line-end tip
@@ -257,4 +429,9 @@ def evaluate_lithography(
         hotspots=hotspots,
         engine_name=engine_name,
         runtime_sec=round(runtime_sec, 3),
+        bridging_count=bridging_count,
+        pinching_count=pinching_count,
+        sraf_print_count=sraf_print_count,
+        pw_topology_errors=pw_topology_errors,
+        topology_ok=topology_ok,
     )

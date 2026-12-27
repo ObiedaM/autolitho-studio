@@ -32,31 +32,186 @@ BEGIN_TAG = "__AUTOLITHO_JSON_BEGIN__"
 END_TAG = "__AUTOLITHO_JSON_END__"
 
 
-def _apply_simple_opc(layout: Dict[str, Any], rec: Dict[str, float]) -> List[Dict[str, Any]]:
+def _box_gap_d(a: Tuple[float, float, float, float], b: Tuple[float, float, float, float]) -> float:
+    gx = max(0.0, max(a[0] - b[2], b[0] - a[2]))
+    gy = max(0.0, max(a[1] - b[3], b[1] - a[3]))
+    return math.hypot(gx, gy)
+
+
+def _max_safe_bias_d(a: Tuple[float, float, float, float], b: Tuple[float, float, float, float], req_space: float) -> float:
+    gx = max(0.0, max(a[0] - b[2], b[0] - a[2]))
+    gy = max(0.0, max(a[1] - b[3], b[1] - a[3]))
+    if math.hypot(gx, gy) <= req_space:
+        return 0.0
+    g_max, g_min = max(gx, gy), min(gx, gy)
+    if g_max - g_min >= req_space:
+        return max(0.0, 0.5 * (g_max - req_space))
+    disc = max(0.0, 2.0 * req_space * req_space - (gx - gy) * (gx - gy))
+    return max(0.0, 0.25 * ((gx + gy) - math.sqrt(disc)))
+
+
+def _group_pos_dicts(pos_rects: List[Dict[str, Any]]) -> Tuple[List[int], Dict[Tuple[int, int], float], float]:
+    n = len(pos_rects)
+    if n == 0:
+        return [], {}, 1e9
+    boxes = [
+        (float(r["cx"]) - 0.5 * float(r["width"]), float(r["cy"]) - 0.5 * float(r["height"]),
+         float(r["cx"]) + 0.5 * float(r["width"]), float(r["cy"]) + 0.5 * float(r["height"]))
+        for r in pos_rects
+    ]
+    groups = [-1] * n
+    gid = 0
+    for i in range(n):
+        if groups[i] != -1:
+            continue
+        q = [i]
+        groups[i] = gid
+        while q:
+            u = q.pop()
+            for v in range(n):
+                if groups[v] == -1 and _box_gap_d(boxes[u], boxes[v]) <= 1.0:
+                    groups[v] = gid
+                    q.append(v)
+        gid += 1
+    pair_gap: Dict[Tuple[int, int], float] = {}
+    gmin = 1e9
+    for i in range(n):
+        for j in range(i + 1, n):
+            gi, gj = groups[i], groups[j]
+            if gi == gj:
+                continue
+            d = _box_gap_d(boxes[i], boxes[j])
+            k = (min(gi, gj), max(gi, gj))
+            if d < pair_gap.get(k, 1e9):
+                pair_gap[k] = d
+            if d < gmin:
+                gmin = d
+    return groups, pair_gap, gmin
+
+
+def _clip_box_d(
+    box: Tuple[float, float, float, float],
+    obs: Tuple[float, float, float, float],
+    req_space: float,
+    anchor_x: float,
+    anchor_y: float,
+):
+    if _box_gap_d(box, obs) >= req_space - 1e-6:
+        return box
+    ax0, ay0, ax1, ay1 = box
+    bx0, by0, bx1, by1 = obs
+    fx0, fy0, fx1, fy1 = bx0 - req_space, by0 - req_space, bx1 + req_space, by1 + req_space
+    cands = []
+    if ax0 < fx0 and anchor_x <= 0.5 * (bx0 + bx1):
+        c = (ax0, ay0, min(ax1, fx0), ay1)
+        if c[2] - c[0] >= 12.0 and c[3] - c[1] >= 12.0:
+            cands.append(((c[2] - c[0]) * (c[3] - c[1]), c))
+    if ax1 > fx1 and anchor_x >= 0.5 * (bx0 + bx1):
+        c = (max(ax0, fx1), ay0, ax1, ay1)
+        if c[2] - c[0] >= 12.0 and c[3] - c[1] >= 12.0:
+            cands.append(((c[2] - c[0]) * (c[3] - c[1]), c))
+    if ay0 < fy0 and anchor_y <= 0.5 * (by0 + by1):
+        c = (ax0, ay0, ax1, min(ay1, fy0))
+        if c[2] - c[0] >= 12.0 and c[3] - c[1] >= 12.0:
+            cands.append(((c[2] - c[0]) * (c[3] - c[1]), c))
+    if ay1 > fy1 and anchor_y >= 0.5 * (by0 + by1):
+        c = (ax0, max(ay0, fy1), ax1, ay1)
+        if c[2] - c[0] >= 12.0 and c[3] - c[1] >= 12.0:
+            cands.append(((c[2] - c[0]) * (c[3] - c[1]), c))
+    if not cands:
+        return None
+    cands.sort(key=lambda t: t[0], reverse=True)
+    return cands[0][1]
+
+
+def _apply_simple_opc(layout: Dict[str, Any], rec: Dict[str, float], optics: Dict[str, Any] = None) -> List[Dict[str, Any]]:
     bias = float(rec.get("edge_bias_nm", 0.0))
     s_sz = float(rec.get("serif_size_nm", 0.0))
     s_off = float(rec.get("serif_offset_nm", 0.0))
     mb_sz = float(rec.get("mousebite_size_nm", 0.0))
     mb_off = float(rec.get("mousebite_offset_nm", 0.0))
+
+    raw_rects = layout.get("rects", [])
+    pos_rects = [r for r in raw_rects if int(r.get("polarity", 1)) > 0]
+    pos_boxes = [
+        (float(r["cx"]) - 0.5 * float(r["width"]), float(r["cy"]) - 0.5 * float(r["height"]),
+         float(r["cx"]) + 0.5 * float(r["width"]), float(r["cy"]) + 0.5 * float(r["height"]))
+        for r in pos_rects
+    ]
+    groups, pair_gap, global_min_gap = _group_pos_dicts(pos_rects)
+    lam = float((optics or {}).get("wavelength_nm") or layout.get("wavelength_nm") or 193.0)
+    na = max(float((optics or {}).get("na") or layout.get("na") or 1.35), 0.05)
+    rayleigh_nm = 0.5 * lam / na
+
+    # MRC Rule 1: Cap positive bias to preserve exact Euclidean inter-wire spacing (axis & diagonal)
+    if global_min_gap < 1e8 and bias > 0.0:
+        max_b = bias
+        for i in range(len(pos_boxes)):
+            for j in range(i + 1, len(pos_boxes)):
+                gi, gj = groups[i], groups[j]
+                if gi == gj:
+                    continue
+                pgap = pair_gap.get((min(gi, gj), max(gi, gj)), global_min_gap)
+                req = min(pgap * 0.80, max(28.0, 0.65 * rayleigh_nm))
+                bl = _max_safe_bias_d(pos_boxes[i], pos_boxes[j], req)
+                if bl < max_b:
+                    max_b = bl
+        bias = min(bias, round(max_b, 2))
+
     out: List[Dict[str, Any]] = []
-    for idx, r in enumerate(layout.get("rects", [])):
-        w = max(20.0, float(r["width"]) + 2.0 * bias)
-        h = max(20.0, float(r["height"]) + 2.0 * bias)
+    main_pos_entries: List[Tuple[int, Tuple[float, float, float, float]]] = []
+    pos_i = 0
+    for idx, r in enumerate(raw_rects):
+        w = max(24.0, float(r["width"]) + 2.0 * bias)
+        h = max(24.0, float(r["height"]) + 2.0 * bias)
+        cx, cy = float(r["cx"]), float(r["cy"])
+        pol = int(r.get("polarity", 1))
         out.append({
-            "name": f"m{idx}", "cx": float(r["cx"]), "cy": float(r["cy"]),
-            "width": w, "height": h, "polarity": int(r.get("polarity", 1)), "role": "main",
+            "name": f"m{idx}", "cx": cx, "cy": cy,
+            "width": w, "height": h, "polarity": pol, "role": "main",
         })
-    if s_sz >= 10.0:
+        if pol > 0:
+            main_pos_entries.append((groups[pos_i], (cx - 0.5 * w, cy - 0.5 * h, cx + 0.5 * w, cy + 0.5 * h)))
+            pos_i += 1
+
+    # MRC Rule 2: Clip/suppress serifs that intrude into inter-wire gaps
+    placed_assists: List[Tuple[int, Tuple[float, float, float, float]]] = []
+    if s_sz >= 12.0:
         for idx, c in enumerate(layout.get("outer_corners", [])):
             x, y, sx, sy = float(c[0]), float(c[1]), float(c[2]), float(c[3])
+            ogid = groups[min(range(len(pos_boxes)), key=lambda i_: _box_gap_d((x, y, x, y), pos_boxes[i_]))] if pos_boxes else -1
+            scx = x + sx * (bias + s_off)
+            scy = y + sy * (bias + s_off)
+            box = (scx - 0.5 * s_sz, scy - 0.5 * s_sz, scx + 0.5 * s_sz, scy + 0.5 * s_sz)
+            if ogid >= 0 and global_min_gap < 1e8:
+                for other_gid, ob in main_pos_entries:
+                    if other_gid == ogid or box is None:
+                        continue
+                    pgap = pair_gap.get((min(ogid, other_gid), max(ogid, other_gid)), global_min_gap)
+                    req = min(pgap * 0.80, max(28.0, 0.65 * rayleigh_nm))
+                    box = _clip_box_d(box, ob, req, x, y)
+                for other_gid, ab in placed_assists:
+                    if other_gid == ogid or box is None:
+                        continue
+                    pgap = pair_gap.get((min(ogid, other_gid), max(ogid, other_gid)), global_min_gap)
+                    req = min(pgap * 0.80, max(28.0, 0.65 * rayleigh_nm))
+                    box = _clip_box_d(box, ab, req, x, y)
+            if box is not None and ogid >= 0:
+                if not any(_box_gap_d(box, ob) <= 0.5 for og, ob in main_pos_entries if og == ogid):
+                    box = None
+            if box is None:
+                continue
             out.append({
                 "name": f"s{idx}",
-                "cx": x + sx * (bias + s_off + 0.15 * s_sz),
-                "cy": y + sy * (bias + s_off + 0.15 * s_sz),
-                "width": s_sz, "height": s_sz, "polarity": 1, "role": "serif",
+                "cx": round(0.5 * (box[0] + box[2]), 2),
+                "cy": round(0.5 * (box[1] + box[3]), 2),
+                "width": round(box[2] - box[0], 2),
+                "height": round(box[3] - box[1], 2),
+                "polarity": 1, "role": "serif",
             })
-    if mb_sz >= 10.0:
-        eff_mb_off = min(mb_off + 0.1 * mb_sz, 0.45 * mb_sz)
+            placed_assists.append((ogid, box))
+    if mb_sz >= 12.0:
+        eff_mb_off = min(mb_off + 0.1 * mb_sz, 0.30 * mb_sz)
         for idx, c in enumerate(layout.get("inner_corners", [])):
             x, y, sx, sy = float(c[0]), float(c[1]), float(c[2]), float(c[3])
             out.append({
@@ -424,14 +579,26 @@ def _score_contours_symmetric(layout: Dict[str, Any], contours: List[List[List[f
 
     # Compute net printed resist area with point-in-polygon nesting parity (subtract odd-depth holes)
     printed_area = 0.0
+    outer_polys: List[Tuple[int, List[List[float]], List[List[List[float]]]]] = []
+    poly_depths: List[int] = []
     for i, (poly_i, area_i) in enumerate(valid_polys):
         tx, ty = float(poly_i[0][0]), float(poly_i[0][1])
         depth = 0
         for j, (poly_j, area_j) in enumerate(valid_polys):
             if i != j and area_j > area_i and _point_in_poly(tx, ty, poly_j):
                 depth += 1
+        poly_depths.append(depth)
         printed_area += (-area_i if (depth % 2 == 1) else area_i)
     printed_area = max(0.0, printed_area)
+
+    for i, (poly_i, area_i) in enumerate(valid_polys):
+        if poly_depths[i] % 2 == 0:
+            holes_i = [
+                poly_j for j, (poly_j, area_j) in enumerate(valid_polys)
+                if poly_depths[j] % 2 == 1 and area_j < area_i
+                and _point_in_poly(float(poly_j[0][0]), float(poly_j[0][1]), poly_i)
+            ]
+            outer_polys.append((i, poly_i, holes_i))
 
     # 1. Forward EPE: printed contour samples -> exact seam-free target union boundary
     fwd_errs = [_pt_to_union_boundary_dist(px, py, h_segs, v_segs) for px, py in printed_pts]
@@ -467,7 +634,37 @@ def _score_contours_symmetric(layout: Dict[str, Any], contours: List[List[List[f
     if area_ratio < 0.35:
         area_pen += 250.0 * (0.35 - area_ratio)
 
-    return round(sym_mean + 0.12 * sym_max + area_pen, 2)
+    # 4. Pure-stdlib LRC Topology Guard (Bridging Shorts & Pinching Opens across separate electrical nets)
+    groups, _, _ = _group_pos_dicts(rects)
+    net_samples: Dict[int, List[Tuple[float, float]]] = {}
+    for r, gid in zip(rects, groups):
+        cx, cy = float(r["cx"]), float(r["cy"])
+        w, h = float(r["width"]), float(r["height"])
+        pts_r = [(cx, cy)]
+        if w >= 20.0 and h >= 20.0:
+            pts_r.extend([
+                (cx - 0.25 * w, cy), (cx + 0.25 * w, cy),
+                (cx, cy - 0.25 * h), (cx, cy + 0.25 * h),
+            ])
+        net_samples.setdefault(gid, []).extend(pts_r)
+
+    poly_hits_nets: Dict[int, set] = {}
+    net_hits_polys: Dict[int, set] = {gid: set() for gid in net_samples}
+    for p_idx, poly_i, holes_i in outer_polys:
+        hit_gids = set()
+        for gid, spts in net_samples.items():
+            for sx, sy in spts:
+                if _point_in_poly(sx, sy, poly_i) and not any(_point_in_poly(sx, sy, hp) for hp in holes_i):
+                    hit_gids.add(gid)
+                    net_hits_polys[gid].add(p_idx)
+                    break
+        poly_hits_nets[p_idx] = hit_gids
+
+    bridges = sum(max(0, len(gset) - 1) for gset in poly_hits_nets.values())
+    opens = sum(1 if len(pset) == 0 else max(0, len(pset) - 1) for pset in net_hits_polys.values())
+    topo_pen = 180.0 * float(bridges + opens)
+
+    return round(sym_mean + 0.12 * sym_max + area_pen + topo_pen, 2)
 
 
 # Backward-compatible alias
@@ -642,7 +839,7 @@ def main() -> None:
                         })
 
                 cand_payload = [
-                    {"id": f"w{wave}_c{ci}", "rects": _apply_simple_opc(lay, rc), "evaluate_corners": False}
+                    {"id": f"w{wave}_c{ci}", "rects": _apply_simple_opc(lay, rc, mask_optics), "evaluate_corners": False}
                     for ci, rc in enumerate(cands_rec)
                 ]
                 resp = _run_slitho_batch(lay, mask_optics, cand_payload)
@@ -688,7 +885,7 @@ def main() -> None:
             _run_slitho_batch(
                 lay,
                 mask_optics,
-                [{"id": "final", "rects": _apply_simple_opc(lay, best_rec), "evaluate_corners": True, "export_gds_path": gds_out}],
+                [{"id": "final", "rects": _apply_simple_opc(lay, best_rec, mask_optics), "evaluate_corners": True, "export_gds_path": gds_out}],
             )
             evals_done += 1
             gain = round(100.0 * (base_score - best_score) / max(base_score, 1e-6), 2)

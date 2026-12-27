@@ -701,8 +701,14 @@ function renderKpis(metrics, baselineMetrics = null, extra = {}) {
 
     $("kpiRuntime").textContent = `${extra.total_evals || 1} evals · ${extra.total_sec || metrics.runtime_sec}s`;
   } else {
-    $("kpiScoreDelta").textContent = metrics.passed_spec ? "PASS SPEC" : "Needs OPC";
-    $("kpiScoreDelta").className = "m-sub mono " + (metrics.passed_spec ? "good" : "warn");
+    const topoFail = (metrics.bridging_count || 0) > 0 || (metrics.pinching_count || 0) > 0 || (metrics.sraf_print_count || 0) > 0;
+    if (topoFail) {
+      $("kpiScoreDelta").textContent = `LRC FAIL (${metrics.bridging_count || 0} short, ${metrics.pinching_count || 0} open)`;
+      $("kpiScoreDelta").className = "m-sub mono bad";
+    } else {
+      $("kpiScoreDelta").textContent = metrics.passed_spec ? "PASS SPEC · LRC OK" : "Needs OPC · LRC OK";
+      $("kpiScoreDelta").className = "m-sub mono " + (metrics.passed_spec ? "good" : "warn");
+    }
     $("kpiEpeDelta").textContent = `Violations: ${metrics.epe_violations} (≤${metrics.epe_spec_nm}nm)`;
     $("kpiEpeDelta").className = "m-sub mono " + (metrics.epe_violations === 0 ? "good" : "bad");
     $("kpiL2Delta").textContent = `${metrics.l2_pixels.toFixed(0)} err px`;
@@ -873,6 +879,7 @@ async function runManualSim(overrideRecipe = null, silentBusy = false) {
         engine_mode: useEngine,
         recipe,
         optics,
+        generate_exports: !silentBusy,
       }),
     });
     state.lastOptResult = null;
@@ -880,7 +887,14 @@ async function runManualSim(overrideRecipe = null, silentBusy = false) {
     state.viewMode = "best";
     $("btnViewOpt")?.classList.add("active");
     $("btnViewBase")?.classList.remove("active");
-    $("exportActions").classList.add("hidden");
+    if (data.exports && data.exports.report_url) {
+      $("linkExportGds").href = data.exports.gds_url;
+      $("linkExportScript").href = data.exports.script_url;
+      if ($("linkExportReport")) $("linkExportReport").href = data.exports.report_url;
+      $("exportActions").classList.remove("hidden");
+    } else {
+      $("exportActions").classList.add("hidden");
+    }
     updatePanels(data.panels);
     const hasDiffBase = data.baseline_metrics && data.baseline_metrics.composite_score !== data.metrics.composite_score;
     renderKpis(data.metrics, hasDiffBase ? data.baseline_metrics : null);
@@ -1046,13 +1060,14 @@ async function runOptimization() {
     }
     $("exportActions").classList.remove("hidden");
     $("viewportMeta").textContent = `${finalData.engine_name} · ${finalData.optimizer} · ${finalData.total_evals} evals (${finalData.total_sec}s)`;
+    const fmtImp = (v) => (Number(v) >= 0 ? `−${Number(v)}%` : `+${Math.abs(Number(v))}%`);
     setBusy(
       false,
-      `Completed ${finalData.optimizer}: score −${finalData.improvement_pct}%, EPE −${finalData.epe_reduction_pct}% across ${finalData.total_evals} evaluations (${finalData.total_sec}s).`
+      `Completed ${finalData.optimizer}: score ${fmtImp(finalData.improvement_pct)}, EPE ${fmtImp(finalData.epe_reduction_pct)} across ${finalData.total_evals} evaluations (${finalData.total_sec}s).`
     );
     notifyRunFinished(
       `AutoLitho Complete — ${finalData.layout?.name || "Mask"}`,
-      `${finalData.optimizer}: Score −${finalData.improvement_pct}% · EPE ${finalData.best_metrics.epe_mean_nm.toFixed(1)} nm (${finalData.total_sec}s)`
+      `${finalData.optimizer}: Score ${fmtImp(finalData.improvement_pct)} · EPE ${finalData.best_metrics.epe_mean_nm.toFixed(1)} nm (${finalData.total_sec}s)`
     );
   } catch (err) {
     setBusy(false, `Optimization failed: ${err.message}`, true);

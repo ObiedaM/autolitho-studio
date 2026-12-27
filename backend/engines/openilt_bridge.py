@@ -146,3 +146,64 @@ class OpenILTEngine:
             "history": resp.get("history", []),
         }
         return base_sim, opt_sim, meta
+
+    def run_openilt_with_signoff(
+        self,
+        layout: LayoutSpec,
+        iterations: int = 10,
+        step_size: float = 0.5,
+        prefer_remote: bool = False,
+        signoff_engine: Optional[Any] = None,
+        timeout_sec: int = 120,
+    ) -> Tuple[SimOutput, SimOutput, Dict[str, Any]]:
+        """Run GitHub OpenOPC/OpenILT (PyTorch) and optionally grade the synthesized mask on a rigorous signoff oracle.
+
+        When signoff_engine is provided (e.g., Synopsys S-Litho Y-2026.06 on campus, or LocalOpticalEngine
+        for offline signoff verification), BOTH the raw baseline target and the OpenILT binary mask
+        (converted to Manhattan rectangles) are evaluated on that identical oracle so comparisons
+        against Joint SMO / GWO / Adaptive OPC are 100% apples-to-apples, with a strict monotonic guard.
+        """
+        t0 = time.time()
+        b_sim, o_sim, meta = self.run_openilt(
+            layout,
+            iterations=iterations,
+            step_size=step_size,
+            prefer_remote=prefer_remote,
+            timeout_sec=timeout_sec,
+        )
+        meta["signoff_performed"] = False
+        meta["signoff_accepted"] = False
+        meta["signoff_note"] = ""
+
+        if signoff_engine is None:
+            meta["engine"] = f"{meta['engine']} [Fixed lithosimple.txt 193nm TCC]"
+            return b_sim, o_sim, meta
+
+        try:
+            ilt_rects = rects_from_binary_mask(o_sim.mask, layout.window_nm, threshold=0.5, max_rects=140)
+            if hasattr(signoff_engine, "evaluate_batch"):
+                sl_base, sl_opt = signoff_engine.evaluate_batch(layout, [layout.rects, ilt_rects])
+            else:
+                sl_base = signoff_engine.evaluate_rects(layout, layout.rects)
+                sl_opt = signoff_engine.evaluate_rects(layout, ilt_rects)
+            accepted_sl = sl_opt.metrics.composite_score <= sl_base.metrics.composite_score
+            best_out = sl_opt if accepted_sl else sl_base
+            meta["signoff_performed"] = True
+            meta["signoff_accepted"] = accepted_sl
+            meta["signoff_rects"] = len(ilt_rects)
+            meta["signoff_eval_metrics"] = sl_opt.metrics.to_dict()
+            meta["signoff_note"] = (
+                f"Verified {len(ilt_rects)} OpenILT rectangles in {signoff_engine.name} "
+                f"(Score {sl_base.metrics.composite_score:.2f} -> {sl_opt.metrics.composite_score:.2f}, EPE={sl_opt.metrics.epe_mean_nm:.1f}nm)"
+                if accepted_sl
+                else f"REVERTED to {signoff_engine.name} baseline (OpenILT mask scored {sl_opt.metrics.composite_score:.2f} > baseline {sl_base.metrics.composite_score:.2f})"
+            )
+            meta["engine"] = f"{meta['engine']} -> {signoff_engine.name} Signoff"
+            meta["runtime_sec"] = round(time.time() - t0, 3)
+            console_bus.emit("OPENILT", meta["signoff_note"], level="ok" if accepted_sl else "warn")
+            return sl_base, best_out, meta
+        except Exception as exc:
+            meta["signoff_note"] = f"Signoff skipped (fallback to OpenILT lithosimple.txt): {exc}"
+            meta["engine"] = f"{meta['engine']} [Fixed lithosimple.txt 193nm TCC]"
+            console_bus.emit("OPENILT", meta["signoff_note"], level="warn")
+            return b_sim, o_sim, meta

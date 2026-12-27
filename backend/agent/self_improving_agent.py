@@ -211,7 +211,20 @@ class SelfImprovingLithoAgent:
         d1 = dict(cur)
         notes = []
         for h in m.hotspots:
-            if h.kind == "CORNER_ROUNDING" and layout.outer_corners:
+            if h.kind == "BRIDGING_SHORT":
+                d1["edge_bias_nm"] = float(np.clip(d1["edge_bias_nm"] - 18.0 * sc * step_scale, -85.0 * sc, 115.0 * sc))
+                d1["serif_size_nm"] = max(0.0, d1["serif_size_nm"] - 35.0 * sc * step_scale)
+                d1["serif_offset_nm"] = max(-30.0 * sc, d1["serif_offset_nm"] - 15.0 * sc * step_scale)
+                notes.append("Bridging short -> pull back bias & serifs")
+            elif h.kind == "PINCHING_OPEN":
+                d1["edge_bias_nm"] = float(np.clip(d1["edge_bias_nm"] + 20.0 * sc * step_scale, -85.0 * sc, 115.0 * sc))
+                d1["mousebite_size_nm"] = max(0.0, d1["mousebite_size_nm"] - 35.0 * sc * step_scale)
+                notes.append("Pinching open -> boost bias & relieve mousebite")
+            elif h.kind == "SRAF_PRINTING":
+                d1["sraf_width_nm"] = max(0.0, d1["sraf_width_nm"] - 25.0 * sc * step_scale)
+                d1["sraf_shift_nm"] = float(np.clip(d1["sraf_shift_nm"] + 25.0 * sc * step_scale, -110.0 * sc, 150.0 * sc))
+                notes.append("SRAF printed -> shrink SRAF & shift outward")
+            elif h.kind == "CORNER_ROUNDING" and layout.outer_corners:
                 delta = 42.0 * sc * float(policy.get("serif_gain", 1.0)) * step_scale
                 d1["serif_size_nm"] = min(275.0 * sc, max(115.0 * sc, d1["serif_size_nm"] + delta))
                 d1["serif_offset_nm"] = min(115.0 * sc, d1["serif_offset_nm"] + 16.0 * sc * step_scale)

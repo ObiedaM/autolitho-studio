@@ -370,6 +370,7 @@ class SimulateRequest(BaseModel):
     engine_mode: str = "local"
     recipe: Dict[str, float] = Field(default_factory=dict)
     optics: Optional[OpticsOverride] = None
+    generate_exports: bool = False
 
 
 class OptimizeRequest(BaseModel):
@@ -914,6 +915,64 @@ def api_simulate(req: SimulateRequest) -> Dict[str, Any]:
     console_bus.emit("SIM", f"Result: Score={sim.metrics.composite_score:.2f} | EPE={sim.metrics.epe_mean_nm:.1f}nm | L2={sim.metrics.l2_pct:.2f}% | PVB={sim.metrics.pvband_pct:.1f}%", level="ok")
     sim_panels = _render_panels(sim)
     base_panels = _render_panels(base_sim) if base_sim is not sim else sim_panels
+
+    exports_dict: Optional[Dict[str, str]] = None
+    if req.generate_exports:
+        run_id = f"sim_{layout.id}_{int(time.time())}"
+        write_gds(EXPORTS_DIR / f"{run_id}.gds", sim.mask_rects, target_rects=layout.rects)
+        (EXPORTS_DIR / f"{run_id}_verify_slitho.py").write_text(
+            generate_slitho_script(layout, [r.to_dict() for r in sim.mask_rects]),
+            encoding="utf-8",
+        )
+        b_sc = max(base_sim.metrics.composite_score, 1e-6)
+        b_epe = max(base_sim.metrics.epe_mean_nm, 1e-6)
+        b_pvb = max(base_sim.metrics.pvband_pct, 1e-6)
+        sim_report_payload = {
+            "run_id": run_id,
+            "layout": layout.to_summary(),
+            "optimizer": "Manual OPC Simulation" if has_opc else "Baseline Evaluation (No OPC)",
+            "engine_name": engine.name,
+            "total_evals": 2 if base_sim is not sim else 1,
+            "total_sec": sim.metrics.runtime_sec,
+            "improvement_pct": round(100.0 * (b_sc - sim.metrics.composite_score) / b_sc, 2),
+            "epe_reduction_pct": round(100.0 * (b_epe - sim.metrics.epe_mean_nm) / b_epe, 2),
+            "pvband_reduction_pct": round(100.0 * (b_pvb - sim.metrics.pvband_pct) / b_pvb, 2),
+            "baseline_metrics": base_sim.metrics.to_dict(),
+            "best_metrics": sim.metrics.to_dict(),
+            "best_recipe": recipe.to_dict(),
+            "mask_rects": [r.to_dict() for r in sim.mask_rects],
+            "baseline_panels": base_panels,
+            "best_panels": sim_panels,
+            "history": [
+                {
+                    "step": 0,
+                    "action": "Baseline Evaluation (No OPC)",
+                    "diagnosis": "Reference target mask",
+                    "accepted": True,
+                    "recipe": OPCRecipe().to_dict(),
+                    "metrics": base_sim.metrics.to_dict(),
+                },
+                *(
+                    [{
+                        "step": 1,
+                        "action": "Manual OPC Recipe Simulation",
+                        "diagnosis": f"Manual slider simulation ({len(sim.mask_rects)} mask shapes)",
+                        "accepted": sim.metrics.composite_score <= base_sim.metrics.composite_score,
+                        "recipe": recipe.to_dict(),
+                        "metrics": sim.metrics.to_dict(),
+                    }]
+                    if has_opc else []
+                ),
+            ],
+            "server_proof": slitho_engine.last_wire_proof.get("server_proof") if ("S-Litho" in engine.name and slitho_engine.last_wire_proof) else None,
+        }
+        (EXPORTS_DIR / f"{run_id}_report.html").write_text(render_html_report(sim_report_payload), encoding="utf-8")
+        exports_dict = {
+            "gds_url": f"/api/export/{run_id}/gds",
+            "script_url": f"/api/export/{run_id}/slitho_script",
+            "report_url": f"/api/export/{run_id}/report",
+        }
+
     return {
         "layout": layout.to_summary(),
         "engine_name": engine.name,
@@ -923,6 +982,7 @@ def api_simulate(req: SimulateRequest) -> Dict[str, Any]:
         "panels": sim_panels,
         "baseline_panels": base_panels,
         "mask_rects": [r.to_dict() for r in sim.mask_rects],
+        "exports": exports_dict,
     }
 
 
@@ -945,13 +1005,30 @@ def _execute_solver(req: OptimizeRequest, layout: LayoutSpec, template_slo: Opti
 
     if req.solver == "openilt_github":
         prefer_remote = (req.engine_mode == "slitho")
+        signoff = slitho_engine if (req.slitho_signoff or req.engine_mode == "slitho") else None
+        if signoff and template_slo:
+            signoff.template_slo = template_slo
         o_iters = max(4, min(iters * 2, 500))
-        b_sim, o_sim, meta = openilt_engine.run_openilt(
-            layout, iterations=o_iters, prefer_remote=prefer_remote
+        b_sim, o_sim, meta = openilt_engine.run_openilt_with_signoff(
+            layout, iterations=o_iters, prefer_remote=prefer_remote, signoff_engine=signoff
         )
         steps_list = [
-            OptimizationStep(0, "OpenILT Baseline (No ILT)", f"OpenILT L2={meta['openilt_base_l2']:.0f}, PVB={meta['openilt_base_pvb']:.0f}", True, {"mode": "openilt"}, b_sim.metrics.to_dict()),
-            OptimizationStep(1, f"GitHub OpenOPC/OpenILT ({meta['runtime_sec']}s)", f"OpenILT L2 {meta['openilt_base_l2']:.0f} -> {meta['openilt_opt_l2']:.0f}", o_sim.metrics.composite_score < b_sim.metrics.composite_score, {"mode": "openilt", "iterations": o_iters}, o_sim.metrics.to_dict()),
+            OptimizationStep(
+                0,
+                "OpenILT Baseline (No ILT)" + (" [S-Litho]" if meta.get("signoff_performed") else ""),
+                f"OpenILT L2={meta['openilt_base_l2']:.0f}, PVB={meta['openilt_base_pvb']:.0f}",
+                True,
+                {"mode": "openilt"},
+                b_sim.metrics.to_dict(),
+            ),
+            OptimizationStep(
+                1,
+                f"GitHub OpenOPC/OpenILT ({meta['runtime_sec']}s)" + (" + S-Litho Signoff" if meta.get("signoff_performed") else ""),
+                meta.get("signoff_note") or f"OpenILT L2 {meta['openilt_base_l2']:.0f} -> {meta['openilt_opt_l2']:.0f}",
+                meta.get("signoff_accepted", o_sim.metrics.composite_score <= b_sim.metrics.composite_score),
+                {"mode": "openilt", "iterations": o_iters, "signoff": bool(meta.get("signoff_performed"))},
+                meta.get("signoff_eval_metrics") or o_sim.metrics.to_dict(),
+            ),
         ]
         if on_progress:
             on_progress(steps_list[0], b_sim)
@@ -961,13 +1038,18 @@ def _execute_solver(req: OptimizeRequest, layout: LayoutSpec, template_slo: Opti
         base_pvb = max(b_sim.metrics.pvband_pct, 1e-6)
         return OptimizationResult(
             layout_id=layout.id,
-            optimizer="GitHub OpenOPC/OpenILT (PyTorch)",
+            optimizer="GitHub OpenOPC/OpenILT (PyTorch)" + (" + S-Litho Signoff" if meta.get("signoff_performed") else ""),
             engine_name=meta["engine"],
             baseline=b_sim,
             best=o_sim,
-            best_recipe={"mode": "openilt_github", "openilt_l2_before": meta["openilt_base_l2"], "openilt_l2_after": meta["openilt_opt_l2"]},
+            best_recipe={
+                "mode": "openilt_github",
+                "openilt_l2_before": meta["openilt_base_l2"],
+                "openilt_l2_after": meta["openilt_opt_l2"],
+                "slitho_signoff": bool(meta.get("signoff_performed")),
+            },
             history=steps_list,
-            total_evals=o_iters,
+            total_evals=o_iters + (2 if meta.get("signoff_performed") else 0),
             total_sec=meta["runtime_sec"],
             improvement_pct=round(100.0 * (base_sc - o_sim.metrics.composite_score) / base_sc, 2),
             epe_reduction_pct=round(100.0 * (base_epe - o_sim.metrics.epe_mean_nm) / base_epe, 2),

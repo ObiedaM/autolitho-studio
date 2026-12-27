@@ -15,7 +15,7 @@ from __future__ import annotations
 import html
 import math
 import time
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 
 def _svg_convergence_chart(history: List[Dict[str, Any]]) -> str:
@@ -288,6 +288,30 @@ def render_html_report(run_payload: Dict[str, Any]) -> str:
         </section>
         """
 
+    def _fmt_delta(pct_val: Any) -> Tuple[str, str]:
+        v = float(pct_val or 0.0)
+        if v >= 0.0:
+            return (f"−{v:.2f}%", "d mono")
+        return (f"+{abs(v):.2f}%", "d mono warn")
+
+    sc_delta_str, sc_delta_cls = _fmt_delta(run_payload.get("improvement_pct", 0))
+    epe_delta_str, epe_delta_cls = _fmt_delta(run_payload.get("epe_reduction_pct", 0))
+
+    b_cnt = int(om.get("bridging_count", 0) or 0)
+    p_cnt = int(om.get("pinching_count", 0) or 0)
+    s_cnt = int(om.get("sraf_print_count", 0) or 0)
+    topo_ok = (b_cnt == 0 and p_cnt == 0 and s_cnt == 0)
+    topo_badge = (
+        "<span class='badge ok'>LRC TOPOLOGY PASS · 0 Shorts · 0 Opens</span>"
+        if topo_ok else
+        f"<span class='badge err'>LRC TOPOLOGY FAIL · {b_cnt} Bridge Short(s) · {p_cnt} Pinch Open(s){f' · {s_cnt} SRAF Print(s)' if s_cnt else ''}</span>"
+    )
+    eng_name_str = str(run_payload.get("engine_name") or "")
+    openilt_optics_note = (
+        "<p class='small' style='margin-top:8px;color:var(--a);'>Note: GitHub OpenOPC/OpenILT evaluated this run under its fixed built-in 24-kernel scalar 193 nm TCC model (<code>config/lithosimple.txt</code>), not the custom scanner pupil settings shown above. Enable S-Litho mode for full Synopsys optical/resist signoff.</p>"
+        if ("lithosimple.txt" in eng_name_str) else ""
+    )
+
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -308,6 +332,7 @@ def render_html_report(run_payload: Dict[str, Any]) -> str:
   .kpi {{ background:var(--card); border:1px solid var(--b); border-radius:8px; padding:12px; }}
   .kpi .v {{ font-size:20px; font-weight:700; margin-top:4px; }}
   .kpi .d {{ font-size:11.5px; color:var(--ok); margin-top:2px; }}
+  .kpi .d.warn {{ color:var(--a); }}
   .grid5 {{ display:grid; grid-template-columns:repeat(5,1fr); gap:8px; }}
   .fig {{ background:#09090b; border:1px solid var(--b); border-radius:6px; overflow:hidden; text-align:center; }}
   .fig img {{ width:100%; display:block; image-rendering:pixelated; }}
@@ -329,6 +354,7 @@ def render_html_report(run_payload: Dict[str, Any]) -> str:
   .badge {{ font-size:10px; font-weight:700; padding:2px 6px; border-radius:3px; white-space:nowrap; }}
   .badge.ok {{ background:rgba(34,178,108,0.18); color:#86efac; }}
   .badge.rev {{ background:rgba(229,160,13,0.18); color:#fcd34d; }}
+  .badge.err {{ background:rgba(225,68,86,0.20); color:#fda4af; }}
   .print-actions {{ display:flex; gap:8px; align-items:center; }}
   .print-btn {{ background:var(--a); color:#09090b; border:none; padding:7px 13px; border-radius:6px; font-weight:700; cursor:pointer; font-size:12px; }}
   .print-btn.secondary {{ background:#1f1f24; color:#e4e4e7; border:1px solid #3f3f46; }}
@@ -348,6 +374,7 @@ def render_html_report(run_payload: Dict[str, Any]) -> str:
     body.paper-print .fig span {{ color:#e2e8f0 !important; }}
     body.paper-print .badge.ok {{ background:#dcfce7 !important; color:#166534 !important; }}
     body.paper-print .badge.rev {{ background:#fef3c7 !important; color:#92400e !important; }}
+    body.paper-print .badge.err {{ background:#fee2e2 !important; color:#991b1b !important; }}
     body.paper-print tr.collapsed-row td {{ background:#f1f5f9 !important; color:#475569 !important; }}
   }}
 </style>
@@ -366,6 +393,7 @@ def render_html_report(run_payload: Dict[str, Any]) -> str:
       <div class="mono small" style="color:var(--a);">AUTOLITHO STUDIO v6.4 · RESEARCH LITHOGRAPHY REPORT</div>
       <h1>{_e(lay.get('name', 'Lithography Optimization'))}</h1>
       <div class="small mono">Engine: {_e(run_payload.get('engine_name'))} · Solver: {_e(run_payload.get('optimizer'))} · Window: {_e(lay.get('window_nm', 1600))} nm · Generated: {time.strftime('%Y-%m-%d %H:%M:%S')}</div>
+      <div style="margin-top:6px;">{topo_badge}</div>
     </div>
     <div class="print-actions">
       <button class="print-btn" onclick="printReport('dark')">Save PDF (Dark)</button>
@@ -374,8 +402,8 @@ def render_html_report(run_payload: Dict[str, Any]) -> str:
   </header>
 
   <div class="kpi-row">
-    <div class="kpi"><div class="small">Composite Score</div><div class="v mono">{om.get('composite_score', 0):.2f}</div><div class="d mono">{bm.get('composite_score', 0):.1f} → {om.get('composite_score', 0):.1f} (−{run_payload.get('improvement_pct', 0)}%)</div></div>
-    <div class="kpi"><div class="small">Mean / Max EPE</div><div class="v mono">{om.get('epe_mean_nm', 0):.1f} / {om.get('epe_max_nm', 0):.0f} nm</div><div class="d mono">Violations {bm.get('epe_violations', 0)} → {om.get('epe_violations', 0)} (−{run_payload.get('epe_reduction_pct', 0)}%)</div></div>
+    <div class="kpi"><div class="small">Composite Score</div><div class="v mono">{om.get('composite_score', 0):.2f}</div><div class="{sc_delta_cls}">{bm.get('composite_score', 0):.1f} → {om.get('composite_score', 0):.1f} ({sc_delta_str})</div></div>
+    <div class="kpi"><div class="small">Mean / Max EPE</div><div class="v mono">{om.get('epe_mean_nm', 0):.1f} / {om.get('epe_max_nm', 0):.0f} nm</div><div class="{epe_delta_cls}">Violations {bm.get('epe_violations', 0)} → {om.get('epe_violations', 0)} ({epe_delta_str})</div></div>
     <div class="kpi"><div class="small">L2 Pattern Error</div><div class="v mono">{om.get('l2_pct', 0):.2f}%</div><div class="d mono">Baseline {bm.get('l2_pct', 0):.2f}%</div></div>
     <div class="kpi"><div class="small">PVBand · Runtime</div><div class="v mono">{om.get('pvband_pct', 0):.1f}%</div><div class="d mono">{run_payload.get('total_evals', 0)} evals · {run_payload.get('total_sec', 0)}s</div></div>
   </div>
@@ -411,6 +439,7 @@ def render_html_report(run_payload: Dict[str, Any]) -> str:
         <div class="param-cell"><div class="param-k">Polarization &amp; EPE Spec</div><div class="param-v mono">{_e(lay.get('polarization', 'azimuthal')).upper()} · ≤ {float(lay.get('epe_spec_nm', 18)):.0f} nm</div></div>
       </div>
     </div>
+    {openilt_optics_note}
   </section>
 
   <section class="card">

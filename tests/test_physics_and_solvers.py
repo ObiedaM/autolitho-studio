@@ -134,7 +134,26 @@ def test_metrics_invariants() -> None:
     # 3-corner PVBand collapse detection (nom prints, min & max vanish -> 100% PVBand)
     m_col = evaluate_lithography(t, t, t, z, z, lay.window_nm, lay.epe_spec_nm, len(lay.rects))
     assert m_col.pvband_pct >= 99.0
-    print("[PASS] 2. Metrics invariants (perfect=0.00, signs exact, 3-corner PVBand, anti-hack)")
+
+    # Catastrophic LRC Topology Detection: bridging short & pinching open
+    tgt2 = np.zeros((64, 64), dtype=np.float32)
+    tgt2[12:52, 14:24] = 1.0
+    tgt2[12:52, 40:50] = 1.0
+    bridged = tgt2.copy()
+    bridged[28:34, 24:40] = 1.0  # short circuit across gap
+    m_br = evaluate_lithography(tgt2, tgt2, bridged, bridged, bridged, 1600.0, 24.0, 2)
+    assert m_br.bridging_count == 1 and not m_br.topology_ok and any(h.kind == "BRIDGING_SHORT" for h in m_br.hotspots)
+
+    pinched = tgt2.copy()
+    pinched[28:34, 14:24] = 0.0  # broken wire
+    m_pn = evaluate_lithography(tgt2, tgt2, pinched, pinched, pinched, 1600.0, 24.0, 2)
+    assert m_pn.pinching_count == 1 and not m_pn.topology_ok and any(h.kind == "PINCHING_OPEN" for h in m_pn.hotspots)
+
+    sraf_bad = tgt2.copy()
+    sraf_bad[26:34, 2:6] = 1.0  # stray SRAF print outside target
+    m_sr = evaluate_lithography(tgt2, tgt2, sraf_bad, sraf_bad, sraf_bad, 1600.0, 24.0, 2)
+    assert m_sr.sraf_print_count == 1 and not m_sr.topology_ok and any(h.kind == "SRAF_PRINTING" for h in m_sr.hotspots)
+    print("[PASS] 2. Metrics & LRC Topology invariants (perfect=0.00, bridging/pinching/SRAF caught, 3-corner PVBand)")
 
 
 def test_opc_gds_and_automatch_parity() -> None:
@@ -201,9 +220,20 @@ def test_cutline_nils_and_solvers() -> None:
     assert r_smo.best.metrics.composite_score < r_smo.baseline.metrics.composite_score
     assert len(r_adp.history) < 25
     assert r_ilt.improvement_pct > 25.0
+
+    # Regression lock on ICCAD M1_test4 (3 separate wires with ~62 nm gaps): ZERO short-circuit bridging!
+    m1_4, _ = parse_glp_text((ICCAD_BENCH_DIR / "M1_test4.glp").read_text(errors="ignore"), name="M1_test4", window_nm=1600.0)
+    rec4 = recommend_exposure_for_layout(m1_4)
+    for k in ("wavelength_nm", "na", "immersion_index", "source_type", "sigma_outer", "sigma_inner", "pole_angle_deg", "polarization", "defocus_delta_nm"):
+        setattr(m1_4, k, rec4[k])
+    r4_adp = run_adaptive_opc(m1_4, eng, iterations=8)
+    r4_smo = run_smo_gwo(m1_4, eng, pack_size=6, iterations=6)
+    assert r4_adp.best.metrics.bridging_count == 0 and r4_adp.best.metrics.pinching_count == 0, f"M1_test4 Adaptive bridged/pinched: {r4_adp.best.metrics}"
+    assert r4_smo.best.metrics.bridging_count == 0 and r4_smo.best.metrics.pinching_count == 0, f"M1_test4 SMO bridged/pinched: {r4_smo.best.metrics}"
     print(
         f"[PASS] 4. Cutline NILS ({nils_vals[0]:.2f}, spread={max(nils_vals)-min(nils_vals):.3f}) & "
-        f"Solvers (M1_test6 GWO -{r_gwo.improvement_pct}%, SMO -{r_smo.improvement_pct}%, Via ILT -{r_ilt.improvement_pct}%)"
+        f"Solvers (M1_test6 GWO -{r_gwo.improvement_pct}%, SMO -{r_smo.improvement_pct}%, "
+        f"M1_test4 0-bridge SMO -{r4_smo.improvement_pct}%, Via ILT -{r_ilt.improvement_pct}%)"
     )
 
 
