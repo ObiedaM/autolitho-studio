@@ -22,6 +22,7 @@ const state = {
   batchPollTimer: null,
   lastCompactData: null,
   terminalOpen: false,
+  notifyEnabled: true,
   consoleSource: null,
   ptySocket: null,
 };
@@ -179,6 +180,7 @@ function collectUserPrefs() {
     batchEngine: $("batchEngineSelect")?.value || "local",
     batchAutoExposure: Boolean($("batchAutoExposure")?.checked),
     batchUsePlaybook: Boolean($("batchUsePlaybook")?.checked),
+    notifyEnabled: Boolean(state.notifyEnabled),
   };
 }
 
@@ -234,6 +236,7 @@ async function restoreUserPrefs() {
     if (p.batchEngine && $("batchEngineSelect")) $("batchEngineSelect").value = p.batchEngine;
     if (typeof p.batchAutoExposure === "boolean" && $("batchAutoExposure")) $("batchAutoExposure").checked = p.batchAutoExposure;
     if (typeof p.batchUsePlaybook === "boolean" && $("batchUsePlaybook")) $("batchUsePlaybook").checked = p.batchUsePlaybook;
+    if (typeof p.notifyEnabled === "boolean") applyNotifyToggleUI(p.notifyEnabled);
     if (p.optics) {
       const o = p.optics;
       if (o.wavelength_nm && $("optWavelength")) $("optWavelength").value = o.wavelength_nm;
@@ -267,6 +270,58 @@ async function restoreUserPrefs() {
     _restoringPrefs = false;
     return null;
   }
+}
+
+function applyNotifyToggleUI(enabled) {
+  state.notifyEnabled = Boolean(enabled);
+  const btn = $("btnToggleNotify");
+  if (!btn) return;
+  btn.classList.toggle("active", state.notifyEnabled);
+  btn.style.color = state.notifyEnabled ? "#fcd34d" : "";
+  btn.style.borderColor = state.notifyEnabled ? "rgba(229,160,13,0.45)" : "";
+  btn.title = state.notifyEnabled
+    ? "Completion Alert (Chime + Windows Notification): ON — click to mute"
+    : "Completion Alert (Chime + Windows Notification): OFF — click to enable";
+  $("notifyIconOn")?.classList.toggle("hidden", !state.notifyEnabled);
+  $("notifyIconOff")?.classList.toggle("hidden", state.notifyEnabled);
+}
+
+function playCompletionChime() {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    const ctx = new AC();
+    const now = ctx.currentTime;
+    [[587.33, 0.0, 0.16], [880.0, 0.13, 0.28]].forEach(([freq, delay, dur]) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, now + delay);
+      gain.gain.setValueAtTime(0.0001, now + delay);
+      gain.gain.exponentialRampToValueAtTime(0.11, now + delay + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + delay);
+      osc.stop(now + delay + dur + 0.02);
+    });
+    setTimeout(() => ctx.close().catch(() => {}), 700);
+  } catch (_) {}
+}
+
+function notifyRunFinished(title, message) {
+  if (!state.notifyEnabled) return;
+  playCompletionChime();
+  fetch("/api/notify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title, message }),
+  }).catch(() => {});
+  try {
+    if ("Notification" in window && Notification.permission === "granted") {
+      new Notification(title, { body: message });
+    }
+  } catch (_) {}
 }
 
 function toggleManualOpcDock(forceOpen = null) {
@@ -995,6 +1050,10 @@ async function runOptimization() {
       false,
       `Completed ${finalData.optimizer}: score −${finalData.improvement_pct}%, EPE −${finalData.epe_reduction_pct}% across ${finalData.total_evals} evaluations (${finalData.total_sec}s).`
     );
+    notifyRunFinished(
+      `AutoLitho Complete — ${finalData.layout?.name || "Mask"}`,
+      `${finalData.optimizer}: Score −${finalData.improvement_pct}% · EPE ${finalData.best_metrics.epe_mean_nm.toFixed(1)} nm (${finalData.total_sec}s)`
+    );
   } catch (err) {
     setBusy(false, `Optimization failed: ${err.message}`, true);
     if (state.engineMode === "slitho") {
@@ -1028,6 +1087,10 @@ async function runSelfImprovement() {
     setBusy(
       false,
       `Evolution finished in ${data.total_sec}s · Champion Gen ${data.champion_generation} (avg score ${last.avg_score}, EPE ${last.avg_epe_nm} nm).`
+    );
+    notifyRunFinished(
+      "AutoLitho Self-Improvement Complete",
+      `Champion Gen ${data.champion_generation} · Avg Score ${last.avg_score} (${data.total_sec}s)`
     );
   } catch (err) {
     setBusy(false, `Self-improvement failed: ${err.message}`, true);
@@ -1487,6 +1550,13 @@ function bindEvents() {
       if (!fn) return;
       await loadIccadFile(fn);
       e.target.value = "";
+    };
+  }
+  if ($("btnToggleNotify")) {
+    $("btnToggleNotify").onclick = () => {
+      applyNotifyToggleUI(!state.notifyEnabled);
+      saveUserPrefs();
+      if (state.notifyEnabled) playCompletionChime();
     };
   }
   $("serverStatusBtn").onclick = () => {
@@ -1973,6 +2043,10 @@ async function runCompactCompare() {
     $("btnCompactExportCsv").classList.remove("hidden");
     $("btnCompactExportJson").classList.remove("hidden");
     $("compactStatus").textContent = `Comparison complete on '${data.layout.name}' (${data.runs.length} engines).`;
+    notifyRunFinished(
+      `AutoLitho Compare Complete — ${data.layout.name}`,
+      `${data.runs.length} engines finished side-by-side comparison.`
+    );
   } catch (err) {
     $("compactStatus").textContent = `Comparison error: ${err.message}`;
   } finally {
@@ -3092,6 +3166,11 @@ function startBatchPolling(batchId) {
         clearInterval(state.batchPollTimer);
         state.batchPollTimer = null;
         loadBatchArchive();
+        const doneCnt = (res.batch.items || []).filter((i) => i.status === "done").length;
+        notifyRunFinished(
+          `Overnight Batch ${String(res.batch.status || "finished").toUpperCase()}`,
+          `${res.batch.name}: ${doneCnt}/${(res.batch.items || []).length} masks completed.`
+        );
       }
     } catch (_) {}
   }, 1800);

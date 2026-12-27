@@ -41,6 +41,10 @@
         <span id="serverDot" class="status-dot dot-muted"></span>
         <span id="serverStatusLabel" class="mono">Local Mode</span>
       </button>
+      <button id="btnToggleNotify" class="btn btn-subtle btn-sm active" type="button" title="Completion Alert (Chime + Windows Notification): ON — click to mute" aria-label="Toggle Completion Notifications" style="padding:4px 8px;color:#fcd34d;border-color:rgba(229,160,13,0.45);">
+        <svg id="notifyIconOn" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+        <svg id="notifyIconOff" class="hidden" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M13.73 21a2 2 0 0 1-3.46 0"/><path d="M18.63 13A17.89 17.89 0 0 1 18 8"/><path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"/><path d="M18 8a6 6 0 0 0-9.33-5"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+      </button>
       <button id="btnOpenGuide" class="btn btn-subtle btn-sm" title="How Algorithms, Grey Wolf, Manual OPC &amp; Exposure Work">? Guide</button>
       <span id="genIndicator" class="mono-pill adv-only" title="Self-improvement generation &amp; total simulations">Gen 0 · 0</span>
       <button id="btnToggleTerminal" class="btn btn-subtle btn-sm adv-only" title="Toggle Live SSH &amp; Engine Command Terminal">

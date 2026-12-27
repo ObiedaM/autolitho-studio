@@ -2147,6 +2147,57 @@ def api_batch_load_pulled_gds(batch_id: str, req: LoadPulledGdsRequest) -> Dict[
     return {"ok": True, "layout": {**spec.to_summary(), "is_custom": True}, "layouts": all_layout_summaries()}
 
 
+class NotifyRequest(BaseModel):
+    title: str = "AutoLitho Studio"
+    message: str = "Simulation complete."
+
+
+def _send_windows_toast(title: str, message: str) -> None:
+    """Dispatch a native Windows Notification Center toast (with NotifyIcon fallback) silently in background."""
+    if os.name != "nt":
+        return
+    try:
+        import html as _html
+        t_xml = _html.escape(title[:80])
+        m_xml = _html.escape(message[:220])
+        t_ps = title[:80].replace("'", "''")
+        m_ps = message[:220].replace("'", "''")
+        ps_script = (
+            "$ErrorActionPreference='SilentlyContinue';"
+            "try {"
+            "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null;"
+            "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null;"
+            f"$xml = New-Object Windows.Data.Xml.Dom.XmlDocument; "
+            f"$xml.LoadXml('<toast><visual><binding template=\"ToastText02\"><text id=\"1\">{t_xml}</text><text id=\"2\">{m_xml}</text></binding></visual></toast>'); "
+            "$toast = [Windows.UI.Notifications.ToastNotification]::new($xml); "
+            "$appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe'; "
+            "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast);"
+            "} catch {"
+            "Add-Type -AssemblyName System.Windows.Forms;"
+            "$n = New-Object System.Windows.Forms.NotifyIcon;"
+            "$n.Icon = [System.Drawing.SystemIcons]::Information;"
+            "$n.Visible = $true;"
+            f"$n.ShowBalloonTip(4000, '{t_ps}', '{m_ps}', [System.Windows.Forms.ToolTipIcon]::Info);"
+            "Start-Sleep -Milliseconds 4200; $n.Dispose();"
+            "}"
+        )
+        subprocess.Popen(
+            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_script],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except Exception:
+        pass
+
+
+@app.post("/api/notify")
+def api_notify(req: NotifyRequest) -> Dict[str, Any]:
+    """Send a native Windows Notification Center alert when a lithography run finishes."""
+    threading.Thread(target=_send_windows_toast, args=(req.title, req.message), daemon=True).start()
+    return {"ok": True}
+
+
 @app.get("/api/preferences")
 def api_get_preferences() -> Dict[str, Any]:
     """Load persisted UI settings from disk so closing/reopening the desktop app never wipes preferences."""
