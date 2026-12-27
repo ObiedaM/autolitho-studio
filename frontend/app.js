@@ -1,7 +1,7 @@
 const state = {
   layouts: [],
   paramBounds: {},
-  selectedLayoutId: "h_bar_pullback",
+  selectedLayoutId: "m1_193i_45nm",
   engineMode: "local",
   serverOnline: false,
   lastOptResult: null,
@@ -139,50 +139,80 @@ function hideOfflineToast() {
   $("offlineToast")?.classList.add("hidden");
 }
 
-const PREFS_KEY = "autolitho_prefs_v63";
+const PREFS_KEY = "autolitho_prefs_v64";
 let _restoringPrefs = false;
+let _prefsSyncTimer = null;
+
+function collectUserPrefs() {
+  return {
+    uiMode: state.uiMode,
+    activeView: state.activeView || "studio",
+    engineMode: state.engineMode,
+    selectedLayoutId: state.selectedLayoutId,
+    layoutTab: state.layoutTab,
+    solver: $("solverSelect")?.value || "agentic_opc",
+    iterations: $("iterInput")?.value || "6",
+    packSize: $("packInput")?.value || "6",
+    usePlaybook: Boolean($("chkPlaybook")?.checked),
+    slithoSignoff: Boolean($("chkSlithoSignoff")?.checked),
+    optics: {
+      wavelength_nm: $("optWavelength")?.value,
+      na: $("optNA")?.value,
+      immersion_index: $("optImmersion")?.value,
+      source_type: $("optSourceType")?.value,
+      sigma_outer: $("optSigmaOut")?.value,
+      sigma_inner: $("optSigmaIn")?.value,
+      pole_angle_deg: $("optPoleAngle")?.value,
+      source_rotation_deg: $("optSourceRot")?.value,
+      polarization: $("optPolarization")?.value,
+      dose_nominal: $("optDose")?.value,
+      defocus_delta_nm: $("optDefocus")?.value,
+      dose_delta_pct: $("optDoseDelta")?.value,
+      window_nm: $("optWindow")?.value,
+      epe_spec_nm: $("optEpeSpec")?.value,
+      template_slo: $("optTemplateSlo")?.value || "",
+    },
+    batchIters: $("batchItersInput")?.value || "25",
+    batchHours: $("batchHoursInput")?.value || "8",
+    batchEngine: $("batchEngineSelect")?.value || "local",
+    batchAutoExposure: Boolean($("batchAutoExposure")?.checked),
+    batchUsePlaybook: Boolean($("batchUsePlaybook")?.checked),
+  };
+}
+
 function saveUserPrefs() {
   if (_restoringPrefs) return;
   try {
-    const prefs = {
-      uiMode: state.uiMode,
-      activeView: state.activeView || "studio",
-      engineMode: state.engineMode,
-      selectedLayoutId: state.selectedLayoutId,
-      layoutTab: state.layoutTab,
-      solver: $("solverSelect")?.value || "agentic_opc",
-      iterations: $("iterInput")?.value || "4",
-      packSize: $("packInput")?.value || "6",
-      usePlaybook: Boolean($("chkPlaybook")?.checked),
-      slithoSignoff: Boolean($("chkSlithoSignoff")?.checked),
-      optics: {
-        wavelength_nm: $("optWavelength")?.value,
-        na: $("optNA")?.value,
-        immersion_index: $("optImmersion")?.value,
-        source_type: $("optSourceType")?.value,
-        sigma_outer: $("optSigmaOut")?.value,
-        sigma_inner: $("optSigmaIn")?.value,
-        pole_angle_deg: $("optPoleAngle")?.value,
-        source_rotation_deg: $("optSourceRot")?.value,
-        polarization: $("optPolarization")?.value,
-        dose_nominal: $("optDose")?.value,
-        defocus_delta_nm: $("optDefocus")?.value,
-        dose_delta_pct: $("optDoseDelta")?.value,
-        window_nm: $("optWindow")?.value,
-        epe_spec_nm: $("optEpeSpec")?.value,
-      },
-      batchIters: $("batchItersInput")?.value || "10",
-      batchHours: $("batchHoursInput")?.value || "8",
-    };
+    const prefs = collectUserPrefs();
     localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+    if (_prefsSyncTimer) clearTimeout(_prefsSyncTimer);
+    _prefsSyncTimer = setTimeout(() => {
+      fetch("/api/preferences", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(prefs),
+      }).catch(() => {});
+    }, 180);
   } catch (_) {}
 }
 
-function restoreUserPrefs() {
+async function restoreUserPrefs() {
+  let p = null;
   try {
-    const raw = localStorage.getItem(PREFS_KEY);
-    if (!raw) return null;
-    const p = JSON.parse(raw);
+    const resp = await fetch("/api/preferences");
+    if (resp.ok) {
+      const data = await resp.json();
+      if (data && data.prefs && typeof data.prefs === "object") p = data.prefs;
+    }
+  } catch (_) {}
+  if (!p) {
+    try {
+      const raw = localStorage.getItem(PREFS_KEY) || localStorage.getItem("autolitho_prefs_v63");
+      if (raw) p = JSON.parse(raw);
+    } catch (_) {}
+  }
+  if (!p) return null;
+  try {
     _restoringPrefs = true;
     if (p.layoutTab) state.layoutTab = p.layoutTab;
     if (p.selectedLayoutId && state.layouts.some((l) => l.id === p.selectedLayoutId)) {
@@ -199,6 +229,9 @@ function restoreUserPrefs() {
     if (typeof p.slithoSignoff === "boolean" && $("chkSlithoSignoff")) $("chkSlithoSignoff").checked = p.slithoSignoff;
     if (p.batchIters && $("batchItersInput")) $("batchItersInput").value = p.batchIters;
     if (p.batchHours && $("batchHoursInput")) $("batchHoursInput").value = p.batchHours;
+    if (p.batchEngine && $("batchEngineSelect")) $("batchEngineSelect").value = p.batchEngine;
+    if (typeof p.batchAutoExposure === "boolean" && $("batchAutoExposure")) $("batchAutoExposure").checked = p.batchAutoExposure;
+    if (typeof p.batchUsePlaybook === "boolean" && $("batchUsePlaybook")) $("batchUsePlaybook").checked = p.batchUsePlaybook;
     if (p.optics) {
       const o = p.optics;
       if (o.wavelength_nm && $("optWavelength")) $("optWavelength").value = o.wavelength_nm;
@@ -215,6 +248,7 @@ function restoreUserPrefs() {
       if (o.dose_delta_pct && $("optDoseDelta")) $("optDoseDelta").value = o.dose_delta_pct;
       if (o.window_nm && $("optWindow")) $("optWindow").value = o.window_nm;
       if (o.epe_spec_nm && $("optEpeSpec")) $("optEpeSpec").value = o.epe_spec_nm;
+      if (o.template_slo && $("optTemplateSlo")) $("optTemplateSlo").value = o.template_slo;
     }
     if (p.engineMode === "local" || p.engineMode === "slitho") {
       state.engineMode = p.engineMode;
@@ -1413,7 +1447,7 @@ function bindEvents() {
   if ($("expPresetSelect")) {
     $("expPresetSelect").onchange = (e) => applyExposurePreset(e.target.value);
   }
-  ["optSourceType", "optSigmaOut", "optSigmaIn", "optPoleAngle", "optSourceRot", "optPolarization", "optWavelength", "optNA", "optImmersion", "optDose", "optDefocus", "optDoseDelta", "optWindow", "optEpeSpec", "batchItersInput", "batchHoursInput"].forEach((id) => {
+  ["optSourceType", "optSigmaOut", "optSigmaIn", "optPoleAngle", "optSourceRot", "optPolarization", "optWavelength", "optNA", "optImmersion", "optDose", "optDefocus", "optDoseDelta", "optWindow", "optEpeSpec", "optTemplateSlo", "batchItersInput", "batchHoursInput", "batchEngineSelect", "batchAutoExposure", "batchUsePlaybook"].forEach((id) => {
     const el = $(id);
     if (el) {
       el.addEventListener("input", () => { drawPupilCanvas(); refreshExposureLabels(); saveUserPrefs(); });
@@ -1499,8 +1533,8 @@ function bindEvents() {
       setUiMode("advanced");
       switchView("batch");
       renderBatchChecklist();
-      document.querySelectorAll(".batch-mask-chk").forEach((c) => { c.checked = (c.value === curId); });
-      updateBatchSelCount();
+      document.querySelectorAll(".batch-lay-chk").forEach((c) => { c.checked = (c.value === curId); });
+      updateBatchSelectedCount();
       if ($("batchNameInput") && lay) $("batchNameInput").value = `Deep Overnight — ${lay.name}`;
       if ($("batchItersInput") && parseInt($("batchItersInput").value || "10", 10) < 100) {
         $("batchItersInput").value = Math.max(100, parseInt($("iterInput")?.value || "100", 10));
@@ -1696,7 +1730,7 @@ async function init() {
     const [layData, health] = await Promise.all([apiFetch("/api/layouts"), apiFetch("/api/health")]);
     state.layouts = layData.layouts;
     state.paramBounds = layData.param_bounds;
-    const restored = restoreUserPrefs();
+    const restored = await restoreUserPrefs();
     const first = getSelectedLayoutObj();
     if (first) {
       state.selectedLayoutId = first.id;
@@ -2812,6 +2846,7 @@ async function startOvernightBatch() {
           engine_mode: "slitho",
           iterations: parseInt($("batchItersInput")?.value || "4", 10),
           max_hours: parseFloat($("batchHoursInput")?.value || "8"),
+          auto_exposure_per_mask: Boolean($("batchAutoExposure")?.checked),
           optics: readOpticsOverride(),
         }),
       });

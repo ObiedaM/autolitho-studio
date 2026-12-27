@@ -173,7 +173,9 @@ def main() -> None:
         text_select=True,
     )
     win.events.closing += lambda: _save_window_geometry(win)
-    webview.start(debug=False)
+    webview_profile = DATA_DIR / "webview_profile"
+    webview_profile.mkdir(parents=True, exist_ok=True)
+    webview.start(debug=False, private_mode=False, storage_path=str(webview_profile))
 
 
 if __name__ == "__main__":

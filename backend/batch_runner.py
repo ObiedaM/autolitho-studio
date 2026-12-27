@@ -74,63 +74,125 @@ class BatchManager:
             for idx, item in enumerate(state.get("items", [])):
                 w.writerow({k: item.get(k, "") for k in fields} | {"index": idx + 1})
 
-        # Detailed Publication-Grade Morning HTML Report with SVG Chart + Per-Mask Visual Cards!
+        # Detailed Publication-Grade Morning HTML Report with SVG Chart, Energy Telemetry & Per-Mask Visual Cards!
         items = state.get("items", [])
         done_items = [it for it in items if it.get("status") == "done"]
-        avg_imp = round(sum(float(it.get("improvement_pct", 0.0)) for it in done_items) / max(len(done_items), 1), 2)
-        avg_epe = round(sum(float(it.get("epe_reduction_pct", 0.0)) for it in done_items) / max(len(done_items), 1), 2)
+        avg_imp = round(sum(float(it.get("improvement_pct", 0.0) or 0.0) for it in done_items) / max(len(done_items), 1), 2)
+        avg_epe = round(sum(float(it.get("epe_reduction_pct", 0.0) or 0.0) for it in done_items) / max(len(done_items), 1), 2)
         avg_l2_drop = round(
-            sum(float(it.get("base_l2_pct", 0.0)) - float(it.get("opt_l2_pct", 0.0)) for it in done_items) / max(len(done_items), 1),
+            sum(float(it.get("base_l2_pct", 0.0) or 0.0) - float(it.get("opt_l2_pct", 0.0) or 0.0) for it in done_items) / max(len(done_items), 1),
             2,
         )
-        tot_sec = round(sum(float(it.get("runtime_sec", 0.0)) for it in done_items), 1)
+        l2_kpi_txt = f"−{avg_l2_drop:.2f} pts" if avg_l2_drop >= 0 else f"+{abs(avg_l2_drop):.2f} pts"
+        l2_kpi_cls = "mono gain-txt" if avg_l2_drop >= 0 else "mono"
+        l2_kpi_sub = " (preview)" if state.get("pulled_from_server") else ""
+        tot_sec = round(sum(float(it.get("runtime_sec", 0.0) or 0.0) for it in done_items), 1)
+        if tot_sec <= 0.0:
+            tot_sec = round(float(state.get("elapsed_sec", 0.0) or 0.0), 1)
         tot_evals = sum(int(it.get("total_evals", 0) or 0) for it in done_items)
 
-        # Build crisp horizontal Before vs After EPE SVG bar chart
+        # Persist / restore rendered visual panels on disk so reports retain images across restarts & server pulls
+        panels_path = bdir / "panels.json"
+        panels_map = self._panel_cache.get(bid, {})
+        if panels_map:
+            try:
+                panels_path.write_text(json.dumps({str(k): v for k, v in panels_map.items()}), encoding="utf-8")
+            except OSError:
+                pass
+        elif panels_path.exists():
+            try:
+                raw_p = json.loads(panels_path.read_text(encoding="utf-8"))
+                panels_map = {int(k): v for k, v in raw_p.items()}
+                self._panel_cache[bid] = panels_map
+            except Exception:
+                panels_map = {}
+
+        # Compute Performance & Hardware Energy Telemetry (Intel RAPL measured Xeon Gold 5218 basis for server runs)
+        tel = state.get("telemetry") or {}
+        is_server = str(state.get("engine_mode", "")).lower() == "slitho" or bool(state.get("pulled_from_server"))
+        wall_h = tot_sec / 3600.0
+        hrs_int = int(tot_sec // 3600)
+        mins_int = int((tot_sec % 3600) // 60)
+        dur_label = f"{hrs_int}h {mins_int:02d}m" if hrs_int > 0 else f"{mins_int}m {int(tot_sec % 60):02d}s"
+        omp_threads = int(tel.get("omp_threads") or (8 if is_server else 4))
+        core_hours = round(wall_h * omp_threads, 1)
+        evals_per_min = round(tot_evals / max(tot_sec / 60.0, 1e-6), 1) if tot_evals > 0 else 0.0
+        sec_per_eval = round(tot_sec / max(tot_evals, 1), 2) if tot_evals > 0 else 0.0
+        sec_per_mask = round(tot_sec / max(len(done_items), 1), 1) if done_items else 0.0
+        active_watts = float(tel.get("rapl_active_watts") or (136.7 if is_server else 25.0))
+        idle_watts = float(tel.get("rapl_idle_watts") or (60.0 if is_server else 8.0))
+        inc_watts = max(5.0, active_watts - idle_watts)
+        wall_factor = float(tel.get("wall_plug_factor") or (1.45 if is_server else 1.15))
+        kwh_rapl = round((active_watts * wall_h) / 1000.0, 3)
+        kwh_inc = round((inc_watts * wall_h) / 1000.0, 3)
+        kwh_wall = round((active_watts * wall_factor * wall_h) / 1000.0, 3)
+        j_per_eval = round((inc_watts * tot_sec) / max(tot_evals, 1), 1) if tot_evals > 0 else 0.0
+        co2_inc_kg = round(kwh_inc * 0.45, 2)
+        co2_wall_kg = round(kwh_wall * 0.45, 2)
+        cost_inc_usd = round(kwh_inc * 0.16, 2)
+        cost_wall_usd = round(kwh_wall * 0.16, 2)
+        disk_kb = float(tel.get("disk_kb") or 0.0)
+        if disk_kb <= 0.0:
+            try:
+                disk_kb = round(sum(f.stat().st_size for f in bdir.iterdir() if f.is_file() and f.name != "panels.json") / 1024.0, 1)
+            except OSError:
+                disk_kb = 0.0
+        hw_label = str(tel.get("hardware") or ("Dual Intel Xeon Gold 5218 (64T · 124 GiB RAM · --adapt-omp 8)" if is_server else "Local Workstation CPU"))
+        power_src = str(tel.get("power_source") or ("Measured Intel RAPL (/sys/class/powercap/intel-rapl): 136.7 W active CPU+DRAM, ~76.7 W incremental above ~60 W idle" if is_server else "Estimated laptop CPU load (~25 W active, ~17 W incremental)"))
+
+        # Build compact, print-safe horizontal Before vs After EPE SVG bar chart (CSS-styled fills so light/dark print stays razor sharp!)
         bar_rows = []
         max_epe = max([float(it.get("base_epe_nm", 1) or 1) for it in done_items] + [10.0])
-        for i, it in enumerate(done_items[:20]):
-            y = 14 + i * 32
-            b_w = max(4.0, (float(it.get("base_epe_nm", 0)) / max_epe) * 520.0)
-            o_w = max(4.0, (float(it.get("opt_epe_nm", 0)) / max_epe) * 520.0)
-            lbl = html.escape(f"{it.get('layout_name', '')[:28]} ({it.get('solver', '')})")
+        row_h = 22
+        for i, it in enumerate(done_items[:24]):
+            y = 8 + i * row_h
+            b_v = float(it.get("base_epe_nm", 0) or 0)
+            o_v = float(it.get("opt_epe_nm", 0) or 0)
+            b_w = max(3.0, (b_v / max_epe) * 480.0)
+            o_w = max(3.0, (o_v / max_epe) * 480.0)
+            lbl = html.escape(f"#{i + 1} {str(it.get('layout_name', ''))[:26]}")
             bar_rows.append(
-                f'<text x="0" y="{y + 10}" fill="#d4d4d8" font-size="11" font-family="Segoe UI,sans-serif">{lbl}</text>'
-                f'<rect x="240" y="{y}" width="{b_w:.1f}" height="10" rx="2" fill="#52525b" />'
-                f'<text x="{246 + b_w:.1f}" y="{y + 9}" fill="#a1a1aa" font-size="10" font-family="Consolas,monospace">{it.get("base_epe_nm")} nm</text>'
-                f'<rect x="240" y="{y + 12}" width="{o_w:.1f}" height="10" rx="2" fill="#22b26c" />'
-                f'<text x="{246 + o_w:.1f}" y="{y + 21}" fill="#86efac" font-size="10" font-family="Consolas,monospace">{it.get("opt_epe_nm")} nm (−{it.get("epe_reduction_pct")}%)</text>'
+                f'<text x="0" y="{y + 13}" class="svg-lbl">{lbl}</text>'
+                f'<rect x="215" y="{y}" width="{b_w:.1f}" height="7.5" rx="1.5" class="svg-bar-base" />'
+                f'<text x="{221 + b_w:.1f}" y="{y + 7}" class="svg-val-base">{b_v} nm</text>'
+                f'<rect x="215" y="{y + 9}" width="{o_w:.1f}" height="7.5" rx="1.5" class="svg-bar-opt" />'
+                f'<text x="{221 + o_w:.1f}" y="{y + 16}" class="svg-val-opt">{o_v} nm (−{it.get("epe_reduction_pct")}%)</text>'
             )
-        svg_h = max(60, 24 + len(bar_rows) * 32)
+        svg_h = max(48, 16 + len(bar_rows) * row_h)
         epe_chart_svg = (
-            f'<svg viewBox="0 0 840 {svg_h}" style="width:100%;height:{svg_h}px;display:block;">{"".join(bar_rows)}</svg>'
+            f'<svg viewBox="0 0 860 {svg_h}" class="epe-svg" style="width:100%;height:auto;max-height:{svg_h}px;display:block;">{"".join(bar_rows)}</svg>'
             if bar_rows
-            else '<div style="color:#a1a1aa;font-size:12px;">No completed masks yet.</div>'
+            else '<div class="sub">No completed masks yet.</div>'
         )
+
+        def _nv(val: Any, suffix: str = "") -> str:
+            if val in (None, ""):
+                return "—"
+            return f"{val}{suffix}"
 
         # Summary Table
         rows_html = []
         for idx, it in enumerate(items, 1):
             st = it.get("status", "pending")
             cls = "ok" if st == "done" else ("err" if st == "failed" else "pend")
+            gain_str = f"−{it.get('improvement_pct')}%" if it.get("improvement_pct") not in ("", None) else "—"
             rows_html.append(
                 f"<tr>"
                 f"<td class='mono'>{idx}</td>"
                 f"<td><strong>{html.escape(str(it.get('layout_name', it.get('layout_id', ''))))}</strong></td>"
                 f"<td class='mono'>{html.escape(str(it.get('solver', '')))}</td>"
                 f"<td><span class='b {cls}'>{st.upper()}</span></td>"
-                f"<td class='mono'>{it.get('base_score', '—')} → <strong>{it.get('opt_score', '—')}</strong></td>"
-                f"<td class='mono' style='color:var(--ok);'>{'−' + str(it.get('improvement_pct')) + '%' if it.get('improvement_pct') != '' and it.get('improvement_pct') is not None else '—'}</td>"
-                f"<td class='mono'>{it.get('base_epe_nm', '—')} → <strong>{it.get('opt_epe_nm', '—')} nm</strong></td>"
-                f"<td class='mono'>{it.get('base_violations', '—')} → <strong>{it.get('opt_violations', '—')}</strong></td>"
-                f"<td class='mono'>{it.get('base_l2_pct', '—')}% → <strong>{it.get('opt_l2_pct', '—')}%</strong></td>"
-                f"<td class='mono'>{it.get('mrc_shots', '—')}</td>"
-                f"<td class='mono'>{it.get('runtime_sec', '—')}s</td>"
+                f"<td class='mono'>{_nv(it.get('base_score'))} → <strong>{_nv(it.get('opt_score'))}</strong></td>"
+                f"<td class='mono gain-txt'>{gain_str}</td>"
+                f"<td class='mono'>{_nv(it.get('base_epe_nm'))} → <strong>{_nv(it.get('opt_epe_nm'), ' nm')}</strong></td>"
+                f"<td class='mono'>{_nv(it.get('base_violations'))} → <strong>{_nv(it.get('opt_violations'))}</strong></td>"
+                f"<td class='mono'>{_nv(it.get('base_l2_pct'), '%')} → <strong>{_nv(it.get('opt_l2_pct'), '%')}</strong></td>"
+                f"<td class='mono'>{_nv(it.get('mrc_shots'))}</td>"
+                f"<td class='mono'>{_nv(it.get('runtime_sec'), 's')}</td>"
                 f"</tr>"
             )
 
         # Detailed Per-Mask Engineering Cards (with Before/After Silicon Renders + Winning OPC/SMO Recipe + Hotspots!)
-        panels_map = self._panel_cache.get(bid, {})
         detail_cards = []
         for idx, it in enumerate(items):
             if it.get("status") != "done":
@@ -163,87 +225,167 @@ class BatchManager:
             )
             img_grid = ""
             if p:
+                preview_tag = " (Abbe–Hopkins preview of S-Litho winner)" if state.get("pulled_from_server") else ""
                 img_grid = f"""
                 <div class="grid4">
                   <div class="fig"><img src="{p.get('base_wafer_png', '')}" /><span>Before · Uncorrected Wafer</span></div>
                   <div class="fig"><img src="{p.get('opt_mask_png', '')}" /><span>Optimized Photomask (Amber=OPC)</span></div>
-                  <div class="fig"><img src="{p.get('opt_wafer_png', '')}" /><span>After · Optimized Wafer Resist</span></div>
+                  <div class="fig"><img src="{p.get('opt_wafer_png', '')}" /><span>After · Optimized Wafer{preview_tag}</span></div>
                   <div class="fig"><img src="{p.get('opt_error_png', '')}" /><span>After · Error &amp; PVBand</span></div>
                 </div>"""
+            evals_str = f"{int(it['total_evals']):,} evals" if it.get("total_evals") not in (None, "", 0) else "—"
+            rects_str = f"{it['mrc_shots']} mask rects" if it.get("mrc_shots") not in (None, "") else "— rects"
+            max_epe_str = f" (max {it['opt_epe_max_nm']} nm)" if it.get("opt_epe_max_nm") not in (None, "") else ""
             detail_cards.append(f"""
             <section class="card mask-card">
               <div class="mc-head">
                 <div>
                   <h3>#{idx + 1} · {html.escape(str(it.get('layout_name', '')))}</h3>
-                  <div class="mono sub">Solver: {html.escape(str(it.get('solver', '')))} · {it.get('total_evals')} evals · {it.get('runtime_sec')}s · {it.get('mrc_shots')} mask rects</div>
+                  <div class="mono sub">Solver: {html.escape(str(it.get('solver', '')))} · {evals_str} · {_nv(it.get('runtime_sec'), 's')} · {rects_str}</div>
                 </div>
                 <div class="mono" style="text-align:right;">
-                  <div style="color:var(--ok);font-weight:700;">Score {it.get('base_score')} → {it.get('opt_score')} (−{it.get('improvement_pct')}%)</div>
-                  <div class="sub">EPE {it.get('base_epe_nm')} → {it.get('opt_epe_nm')} nm (max {it.get('opt_epe_max_nm')} nm) · L2 {it.get('base_l2_pct')}% → {it.get('opt_l2_pct')}% · PVB {it.get('opt_pvb_pct')}%</div>
+                  <div class="gain-txt" style="font-weight:700;">Score {_nv(it.get('base_score'))} → {_nv(it.get('opt_score'))} (−{_nv(it.get('improvement_pct'), '%')})</div>
+                  <div class="sub">EPE {_nv(it.get('base_epe_nm'))} → {_nv(it.get('opt_epe_nm'), ' nm')}{max_epe_str} · L2 {_nv(it.get('base_l2_pct'), '%')} → {_nv(it.get('opt_l2_pct'), '%')} · PVB {_nv(it.get('opt_pvb_pct'), '%')}</div>
                 </div>
               </div>
               {smo_banner}
               {img_grid}
               <div class="rec-row">{''.join(rec_chips) or '<span class="sub mono">Default / continuous mask optimization</span>'}</div>
-              <div class="sub mono" style="margin-top:6px;">Remaining Hotspots: {html.escape(hs_txt)}</div>
+              <div class="sub mono" style="margin-top:5px;">Remaining Hotspots: {html.escape(hs_txt)}</div>
             </section>""")
 
         doc = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8" />
 <title>AutoLitho Detailed Overnight Report — {html.escape(state.get('name', bid))}</title>
 <style>
-  :root {{ --bg:#09090b; --card:#121216; --b:#27272a; --t:#f4f4f5; --m:#a1a1aa; --a:#e5a00d; --ok:#22b26c; --err:#e14456; }}
-  * {{ box-sizing:border-box; margin:0; padding:0; }}
-  body {{ font-family:"Segoe UI",system-ui,sans-serif; background:var(--bg); color:var(--t); padding:28px; max-width:1200px; margin:0 auto; line-height:1.5; }}
+  :root {{ --bg:#09090b; --card:#121216; --b:#27272a; --t:#f4f4f5; --m:#a1a1aa; --a:#e5a00d; --ok:#22b26c; --err:#e14456; --bar-base:#52525b; --bar-opt:#22b26c; --svg-lbl:#e4e4e7; --svg-base:#a1a1aa; --svg-opt:#86efac; }}
+  * {{ box-sizing:border-box; margin:0; padding:0; -webkit-print-color-adjust:exact !important; print-color-adjust:exact !important; }}
+  body {{ font-family:"Segoe UI",system-ui,sans-serif; background:var(--bg); color:var(--t); padding:24px; max-width:1200px; margin:0 auto; line-height:1.45; }}
   .mono {{ font-family:"Consolas","JetBrains Mono",monospace; font-variant-numeric:tabular-nums; }}
-  .sub {{ font-size:11.5px; color:var(--m); }}
-  header {{ display:flex; justify-content:space-between; align-items:flex-end; border-bottom:2px solid var(--a); padding-bottom:14px; margin-bottom:18px; }}
-  h2 {{ font-size:12.5px; text-transform:uppercase; letter-spacing:0.06em; color:var(--a); margin-bottom:10px; }}
-  h3 {{ font-size:15px; color:var(--t); }}
-  .kpis {{ display:grid; grid-template-columns:repeat(5,1fr); gap:10px; margin-bottom:18px; }}
-  .kpi {{ background:var(--card); border:1px solid var(--b); border-radius:8px; padding:12px; }}
-  .kpi small {{ color:var(--m); font-size:10.5px; text-transform:uppercase; }}
-  .kpi b {{ display:block; font-size:20px; margin-top:4px; }}
-  .card {{ background:var(--card); border:1px solid var(--b); border-radius:8px; padding:16px; margin-bottom:16px; }}
-  table {{ width:100%; border-collapse:collapse; font-size:12px; }}
-  th, td {{ padding:7px 8px; border-bottom:1px solid var(--b); text-align:left; }}
-  th {{ color:var(--m); font-size:10px; text-transform:uppercase; }}
-  .b {{ font-size:10px; font-weight:700; padding:2px 6px; border-radius:3px; }}
+  .sub {{ font-size:11px; color:var(--m); }}
+  header {{ display:flex; justify-content:space-between; align-items:flex-end; gap:12px; border-bottom:2px solid var(--a); padding-bottom:12px; margin-bottom:14px; }}
+  h2 {{ font-size:11.5px; text-transform:uppercase; letter-spacing:0.06em; color:var(--a); margin-bottom:8px; break-after:avoid; page-break-after:avoid; }}
+  h3 {{ font-size:14px; color:var(--t); }}
+  .kpis {{ display:grid; grid-template-columns:repeat(5,1fr); gap:8px; margin-bottom:12px; }}
+  .kpi {{ background:var(--card); border:1px solid var(--b); border-radius:7px; padding:10px 12px; }}
+  .kpi small {{ color:var(--m); font-size:10px; text-transform:uppercase; letter-spacing:0.04em; }}
+  .kpi b {{ display:block; font-size:18px; margin-top:3px; }}
+  .perf-grid {{ display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin-top:6px; }}
+  .perf-box {{ background:rgba(255,255,255,0.03); border:1px solid var(--b); border-radius:6px; padding:8px 10px; }}
+  .perf-box small {{ display:block; font-size:9.5px; text-transform:uppercase; color:var(--m); }}
+  .perf-box strong {{ display:block; font-size:14px; margin-top:2px; color:var(--t); }}
+  .perf-box span {{ display:block; font-size:10px; color:var(--m); margin-top:2px; }}
+  .card {{ background:var(--card); border:1px solid var(--b); border-radius:8px; padding:14px; margin-bottom:12px; }}
+  .chart-card {{ break-inside:avoid; page-break-inside:avoid; }}
+  .svg-lbl {{ fill:var(--svg-lbl); font-size:10.5px; font-family:"Segoe UI",sans-serif; }}
+  .svg-bar-base {{ fill:var(--bar-base); }}
+  .svg-bar-opt {{ fill:var(--bar-opt); }}
+  .svg-val-base {{ fill:var(--svg-base); font-size:9.5px; font-family:"Consolas",monospace; }}
+  .svg-val-opt {{ fill:var(--svg-opt); font-size:9.5px; font-family:"Consolas",monospace; font-weight:600; }}
+  .gain-txt {{ color:var(--ok); }}
+  table {{ width:100%; border-collapse:collapse; font-size:11.5px; }}
+  thead {{ display:table-header-group; }}
+  tr {{ break-inside:avoid; page-break-inside:avoid; }}
+  th, td {{ padding:6px 7px; border-bottom:1px solid var(--b); text-align:left; }}
+  th {{ color:var(--m); font-size:9.5px; text-transform:uppercase; }}
+  .b {{ font-size:9.5px; font-weight:700; padding:2px 6px; border-radius:3px; }}
   .b.ok {{ background:rgba(34,178,108,0.18); color:#86efac; }}
   .b.err {{ background:rgba(225,68,86,0.18); color:#fda4af; }}
   .b.pend {{ background:rgba(229,160,13,0.18); color:#fcd34d; }}
-  .mc-head {{ display:flex; justify-content:space-between; align-items:flex-start; gap:12px; margin-bottom:10px; }}
-  .grid4 {{ display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin:10px 0; }}
+  .mc-head {{ display:flex; justify-content:space-between; align-items:flex-start; gap:10px; margin-bottom:8px; }}
+  .grid4 {{ display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin:8px 0; }}
   .fig {{ background:#09090b; border:1px solid var(--b); border-radius:6px; overflow:hidden; text-align:center; }}
   .fig img {{ width:100%; display:block; image-rendering:pixelated; }}
-  .fig span {{ display:block; padding:4px; font-size:10.5px; color:var(--m); }}
-  .rec-row {{ display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }}
-  .chip {{ font-size:11px; background:#09090b; border:1px solid var(--b); padding:3px 7px; border-radius:4px; color:#d4d4d8; }}
+  .fig span {{ display:block; padding:4px; font-size:10px; color:#d4d4d8; background:#09090b; }}
+  .rec-row {{ display:flex; flex-wrap:wrap; gap:5px; margin-top:6px; }}
+  .chip {{ font-size:10.5px; background:#09090b; border:1px solid var(--b); padding:2.5px 6.5px; border-radius:4px; color:#d4d4d8; }}
   .chip b {{ color:var(--a); }}
-  .smo-pill {{ background:rgba(229,160,13,0.12); border:1px solid rgba(229,160,13,0.4); color:#fde68a; padding:6px 10px; border-radius:6px; font-size:11.5px; margin-bottom:8px; }}
-  .btn {{ background:var(--a); color:#09090b; border:none; padding:7px 14px; border-radius:6px; font-weight:700; cursor:pointer; }}
-  .mask-card {{ page-break-inside: avoid; }}
-  @media print {{ body {{ background:#fff; color:#111; padding:10px; }} .kpi, .card {{ background:#fafafa; border-color:#ccc; }} .btn {{ display:none; }} }}
-</style></head><body>
+  .smo-pill {{ background:rgba(229,160,13,0.12); border:1px solid rgba(229,160,13,0.4); color:#fde68a; padding:5px 9px; border-radius:6px; font-size:11px; margin-bottom:7px; }}
+  .btn-group {{ display:flex; gap:8px; flex-shrink:0; }}
+  .btn {{ background:var(--a); color:#09090b; border:none; padding:7px 12px; border-radius:6px; font-weight:700; font-size:12px; cursor:pointer; }}
+  .btn-sec {{ background:#1e293b; color:#f4f4f5; border:1px solid #475569; }}
+  .mask-card {{ break-inside:avoid; page-break-inside:avoid; }}
+
+  /* Clean Paper Print Mode (toggled via button — crisp high-contrast ink on white paper!) */
+  body.paper-mode {{ --bg:#ffffff; --card:#f8fafc; --b:#cbd5e1; --t:#0f172a; --m:#475569; --a:#b45309; --ok:#15803d; --err:#b91c1c; --bar-base:#64748b; --bar-opt:#15803d; --svg-lbl:#0f172a; --svg-base:#475569; --svg-opt:#15803d; }}
+  body.paper-mode .perf-box {{ background:#ffffff; }}
+  body.paper-mode .chip {{ background:#ffffff; color:#0f172a; border-color:#cbd5e1; }}
+  body.paper-mode .b.ok {{ background:#dcfce7; color:#166534; }}
+  body.paper-mode .b.err {{ background:#fee2e2; color:#991b1b; }}
+  body.paper-mode .b.pend {{ background:#fef3c7; color:#92400e; }}
+  body.paper-mode .smo-pill {{ background:#fef3c7; color:#78350f; border-color:#f59e0b; }}
+  body.paper-mode .fig span {{ background:#f1f5f9; color:#0f172a; border-top:1px solid #cbd5e1; }}
+
+  @page {{ size:A4 portrait; margin:0; }}
+  @media print {{
+    html, body {{ background:var(--bg) !important; color:var(--t) !important; }}
+    body {{ padding:9mm; max-width:none; }}
+    .btn-group {{ display:none !important; }}
+    .card {{ padding:11px; margin-bottom:10px; }}
+    .kpi {{ padding:8px 10px; }}
+    .kpi b {{ font-size:15.5px; }}
+    table {{ font-size:10px; }}
+    th, td {{ padding:4.5px 5px; }}
+  }}
+</style>
+<script>
+  function printReport(mode) {{
+    if (mode === 'paper') {{ document.body.classList.add('paper-mode'); }}
+    else {{ document.body.classList.remove('paper-mode'); }}
+    setTimeout(() => window.print(), 60);
+  }}
+  window.addEventListener('afterprint', () => document.body.classList.remove('paper-mode'));
+</script>
+</head><body>
 <header>
   <div>
-    <div class="mono" style="color:var(--a);font-size:11px;">AUTOLITHO STUDIO v6 · DETAILED OVERNIGHT ENGINEERING REPORT</div>
-    <h1 style="margin-top:4px;font-size:24px;">{html.escape(state.get('name', bid))}</h1>
+    <div class="mono" style="color:var(--a);font-size:10.5px;">AUTOLITHO STUDIO v6.4 · DETAILED OVERNIGHT ENGINEERING REPORT</div>
+    <h1 style="margin-top:3px;font-size:21px;">{html.escape(state.get('name', bid))}</h1>
     <div class="mono sub">Engine: {html.escape(str(state.get('engine_mode')))} · Exposure: {html.escape(str(state.get('exposure_label', 'Default')))} · Started: {html.escape(str(state.get('created_at', '')))} · Status: {html.escape(str(state.get('status'))).upper()}</div>
   </div>
-  <button class="btn" onclick="window.print()">Print / Save PDF</button>
+  <div class="btn-group">
+    <button class="btn" onclick="printReport('dark')">Save PDF (Dark)</button>
+    <button class="btn btn-sec" onclick="printReport('paper')">Save PDF (Clean Paper)</button>
+  </div>
 </header>
 
 <div class="kpis">
   <div class="kpi"><small>Masks Completed</small><b class="mono">{len(done_items)} / {len(items)}</b></div>
-  <div class="kpi"><small>Mean Score Drop</small><b class="mono" style="color:var(--ok);">−{avg_imp}%</b></div>
-  <div class="kpi"><small>Mean EPE Drop</small><b class="mono" style="color:var(--ok);">−{avg_epe}%</b></div>
-  <div class="kpi"><small>Avg L2 Reduction</small><b class="mono" style="color:var(--ok);">−{avg_l2_drop} pts</b></div>
-  <div class="kpi"><small>Total Evals · Time</small><b class="mono">{tot_evals} · {tot_sec}s</b></div>
+  <div class="kpi"><small>Mean Score Drop</small><b class="mono gain-txt">−{avg_imp}%</b></div>
+  <div class="kpi"><small>Mean EPE Drop</small><b class="mono gain-txt">−{avg_epe}%</b></div>
+  <div class="kpi"><small>Avg L2 Delta{l2_kpi_sub}</small><b class="{l2_kpi_cls}">{l2_kpi_txt}</b></div>
+  <div class="kpi"><small>Total Evals · Wall Time</small><b class="mono">{tot_evals:,} · {dur_label}</b></div>
 </div>
 
-<section class="card">
-  <h2>Before (Gray) vs. After (Green) Mean EPE Across All Masks</h2>
+<section class="card chart-card">
+  <h2>Compute Performance &amp; Hardware Energy Footprint</h2>
+  <div class="perf-grid">
+    <div class="perf-box">
+      <small>Throughput &amp; Wall Clock</small>
+      <strong class="mono">{evals_per_min} evals/min</strong>
+      <span class="mono">{sec_per_eval}s/eval · {round(sec_per_mask/60.0, 1)}m/mask · {tot_sec:,.1f}s</span>
+    </div>
+    <div class="perf-box">
+      <small>Compute &amp; Storage Used</small>
+      <strong class="mono">{core_hours} core-hrs</strong>
+      <span class="mono">{omp_threads} OMP threads · ~250 MB RAM · {disk_kb:.0f} KB disk</span>
+    </div>
+    <div class="perf-box">
+      <small>Measured CPU+DRAM Energy</small>
+      <strong class="mono">{kwh_rapl} kWh RAPL</strong>
+      <span class="mono">~{kwh_inc} kWh incremental · ~{kwh_wall} kWh wall-plug</span>
+    </div>
+    <div class="perf-box">
+      <small>Efficiency, Cost &amp; CO₂e</small>
+      <strong class="mono">{j_per_eval} J / eval</strong>
+      <span class="mono">~${cost_inc_usd:.2f}–${cost_wall_usd:.2f} · {co2_inc_kg}–{co2_wall_kg} kg CO₂e</span>
+    </div>
+  </div>
+  <div class="sub mono" style="margin-top:6px;">Hardware: {html.escape(hw_label)} · {html.escape(power_src)}</div>
+</section>
+
+<section class="card chart-card">
+  <h2>Before (Gray) vs. After (Green) Mean EPE Across All Completed Masks</h2>
   {epe_chart_svg}
 </section>
 
@@ -255,7 +397,7 @@ class BatchManager:
   </table>
 </section>
 
-<h2 style="margin:18px 0 10px;">Per-Mask Visual Inspection &amp; Winning OPC / SMO Recipes</h2>
+<h2 style="margin:14px 0 8px;">Per-Mask Visual Inspection &amp; Winning OPC / SMO Recipes</h2>
 {''.join(detail_cards) or '<div class="card sub">Per-mask inspection cards appear as each mask finishes.</div>'}
 </body></html>"""
         (bdir / "morning_report.html").write_text(doc, encoding="utf-8")

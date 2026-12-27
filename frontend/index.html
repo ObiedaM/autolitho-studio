@@ -20,7 +20,7 @@
           <path d="M9 3v18M15 3v18M3 9h18M3 15h18"></path>
         </svg>
         <span class="wm-title">AutoLitho Studio</span>
-        <span class="wm-ver">6.3.0</span>
+        <span class="wm-ver">6.4.0</span>
       </div>
       <div class="v-sep"></div>
       <div class="seg-group" role="group" aria-label="Workspace Complexity">
@@ -186,31 +186,31 @@
                       <option value="dipole_x">Dipole-X (Vertical Lines)</option>
                       <option value="dipole_y">Dipole-Y (Horiz. Lines)</option>
                       <option value="quadrupole">Quadrupole (X + Y)</option>
-                      <option value="quasar">Quasar (45° 4-Arc)</option>
+                      <option value="quasar" selected>Quasar (45° 4-Arc)</option>
                     </select>
                     <label class="field-lbl" style="margin-top:6px;" for="optPolarization">Polarization</label>
                     <select id="optPolarization" class="input mono" style="font-size:11.5px;">
                       <option value="unpolarized">Unpolarized</option>
                       <option value="te">Linear TE</option>
                       <option value="tm">Linear TM</option>
-                      <option value="azimuthal">Azimuthal (193i)</option>
+                      <option value="azimuthal" selected>Azimuthal (193i)</option>
                     </select>
                   </div>
                 </div>
 
                 <div class="form-grid-2" style="margin-top:8px;">
-                  <div><label class="field-lbl">Sigma Outer (σ_out)</label><input id="optSigmaOut" class="input mono" type="number" step="0.05" min="0.10" max="0.98" value="0.65" /></div>
-                  <div><label class="field-lbl">Sigma Inner (σ_in)</label><input id="optSigmaIn" class="input mono" type="number" step="0.05" min="0.00" max="0.90" value="0.35" /></div>
-                  <div><label class="field-lbl">Pole Angle (°)</label><input id="optPoleAngle" class="input mono" type="number" step="5" min="15" max="90" value="45" /></div>
+                  <div><label class="field-lbl">Sigma Outer (σ_out)</label><input id="optSigmaOut" class="input mono" type="number" step="0.05" min="0.10" max="0.98" value="0.90" /></div>
+                  <div><label class="field-lbl">Sigma Inner (σ_in)</label><input id="optSigmaIn" class="input mono" type="number" step="0.05" min="0.00" max="0.90" value="0.60" /></div>
+                  <div><label class="field-lbl">Pole Angle (°)</label><input id="optPoleAngle" class="input mono" type="number" step="5" min="15" max="90" value="40" /></div>
                   <div><label class="field-lbl">Source Rot (°)</label><input id="optSourceRot" class="input mono" type="number" step="15" min="0" max="90" value="0" /></div>
-                  <div><label class="field-lbl">Wavelength (10–600 nm)</label><input id="optWavelength" class="input mono" type="number" step="0.5" min="10" max="600" value="405" /></div>
-                  <div><label class="field-lbl">Numerical Aperture</label><input id="optNA" class="input mono" type="number" step="0.01" min="0.1" max="1.55" value="0.40" /></div>
-                  <div><label class="field-lbl">Immersion (n)</label><input id="optImmersion" class="input mono" type="number" step="0.01" min="1.00" max="1.65" value="1.00" /></div>
+                  <div><label class="field-lbl">Wavelength (10–600 nm)</label><input id="optWavelength" class="input mono" type="number" step="0.5" min="10" max="600" value="193" /></div>
+                  <div><label class="field-lbl">Numerical Aperture</label><input id="optNA" class="input mono" type="number" step="0.01" min="0.1" max="1.55" value="1.35" /></div>
+                  <div><label class="field-lbl">Immersion (n)</label><input id="optImmersion" class="input mono" type="number" step="0.01" min="1.00" max="1.65" value="1.44" /></div>
                   <div><label class="field-lbl">Dose (mJ/cm²)</label><input id="optDose" class="input mono" type="number" step="0.5" value="45" /></div>
-                  <div><label class="field-lbl">Defocus ± (nm)</label><input id="optDefocus" class="input mono" type="number" step="5" value="250" /></div>
+                  <div><label class="field-lbl">Defocus ± (nm)</label><input id="optDefocus" class="input mono" type="number" step="5" value="85" /></div>
                   <div><label class="field-lbl">Dose ± (%)</label><input id="optDoseDelta" class="input mono" type="number" step="1" min="1" max="20" value="8" /></div>
-                  <div><label class="field-lbl">Window (nm)</label><input id="optWindow" class="input mono" type="number" step="100" value="3200" /></div>
-                  <div><label class="field-lbl">EPE Spec (nm)</label><input id="optEpeSpec" class="input mono" type="number" step="5" value="45" /></div>
+                  <div><label class="field-lbl">Window (nm)</label><input id="optWindow" class="input mono" type="number" step="100" value="1600" /></div>
+                  <div><label class="field-lbl">EPE Spec (nm)</label><input id="optEpeSpec" class="input mono" type="number" step="5" value="16" /></div>
                 </div>
                 <div class="iter-chips" style="margin-top:6px;" title="Quick standard lithography wavelengths (or type any value 10–600 nm above)">
                   <button type="button" class="chip-btn" data-wave-nm="13.5" data-wave-na="0.55" data-wave-imm="1.00">13.5 EUV</button>

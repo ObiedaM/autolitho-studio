@@ -93,20 +93,20 @@ def _svg_convergence_chart(history: List[Dict[str, Any]]) -> str:
     p0, p1 = pts[0], pts[-1]
     return f"""
     <div style="overflow-x:auto;">
-      <svg viewBox="0 0 {W} {H}" style="width:100%;max-width:{W}px;height:auto;display:block;background:#0b0b0e;border:1px solid #27272a;border-radius:6px;">
-        {''.join(grid_lines)}
-        <line x1="{PL}" y1="{PT}" x2="{PL}" y2="{PT + ch}" stroke="#52525b" />
-        <line x1="{PL}" y1="{PT + ch}" x2="{W - PR}" y2="{PT + ch}" stroke="#52525b" />
-        {''.join(x_ticks)}
+      <svg class="conv-svg" viewBox="0 0 {W} {H}" style="width:100%;max-width:{W}px;height:auto;display:block;border-radius:6px;">
+        {''.join(grid_lines).replace("stroke='#27272a'", "class='svg-grid'").replace("fill='#a1a1aa'", "class='svg-axis-lbl'")}
+        <line x1="{PL}" y1="{PT}" x2="{PL}" y2="{PT + ch}" class="svg-axis" />
+        <line x1="{PL}" y1="{PT + ch}" x2="{W - PR}" y2="{PT + ch}" class="svg-axis" />
+        {''.join(x_ticks).replace("stroke='#52525b'", "class='svg-axis'").replace("fill='#a1a1aa'", "class='svg-axis-lbl'")}
         <polyline fill="none" stroke="#e5a00d" stroke-width="2.4" points="{score_pts}" />
-        <polyline fill="none" stroke="#22b26c" stroke-width="2.0" points="{epe_pts}" />
-        <polyline fill="none" stroke="#38bdf8" stroke-width="1.6" stroke-dasharray="5,3" points="{l2_pts}" />
-        <polyline fill="none" stroke="#c084fc" stroke-width="1.4" stroke-dasharray="2,3" points="{pvb_pts}" />
+        <polyline fill="none" stroke="#16a34a" stroke-width="2.0" points="{epe_pts}" />
+        <polyline fill="none" stroke="#0284c7" stroke-width="1.6" stroke-dasharray="5,3" points="{l2_pts}" />
+        <polyline fill="none" stroke="#9333ea" stroke-width="1.4" stroke-dasharray="2,3" points="{pvb_pts}" />
         {dots}
-        <text x="{PL + 10}" y="{PT + 13}" fill="#e5a00d" font-size="10.5" font-family="Consolas,monospace">● Composite Score ({p0['score']:.1f} → {p1['score']:.1f})</text>
-        <text x="{PL + 245}" y="{PT + 13}" fill="#22b26c" font-size="10.5" font-family="Consolas,monospace">● Mean EPE nm ({p0['epe']:.1f} → {p1['epe']:.1f})</text>
-        <text x="{PL + 470}" y="{PT + 13}" fill="#38bdf8" font-size="10.5" font-family="Consolas,monospace">-- L2 % ({p0['l2']:.1f} → {p1['l2']:.1f})</text>
-        <text x="{PL + 665}" y="{PT + 13}" fill="#c084fc" font-size="10.5" font-family="Consolas,monospace">·· PVBand % ({p0['pvb']:.1f} → {p1['pvb']:.1f})</text>
+        <text x="{PL + 10}" y="{PT + 13}" fill="#d97706" font-size="10.5" font-weight="600" font-family="Consolas,monospace">● Composite Score ({p0['score']:.1f} → {p1['score']:.1f})</text>
+        <text x="{PL + 245}" y="{PT + 13}" fill="#16a34a" font-size="10.5" font-weight="600" font-family="Consolas,monospace">● Mean EPE nm ({p0['epe']:.1f} → {p1['epe']:.1f})</text>
+        <text x="{PL + 470}" y="{PT + 13}" fill="#0284c7" font-size="10.5" font-weight="600" font-family="Consolas,monospace">-- L2 % ({p0['l2']:.1f} → {p1['l2']:.1f})</text>
+        <text x="{PL + 665}" y="{PT + 13}" fill="#9333ea" font-size="10.5" font-weight="600" font-family="Consolas,monospace">·· PVBand % ({p0['pvb']:.1f} → {p1['pvb']:.1f})</text>
       </svg>
     </div>
     """
@@ -128,7 +128,7 @@ def _svg_pupil_diagram(lay: Dict[str, Any], smo_source: Any = None) -> str:
     elif stype == "annular":
         shapes = (
             f"<circle cx='{cx}' cy='{cy}' r='{so * R:.1f}' fill='rgba(229,160,13,0.85)' />"
-            f"<circle cx='{cx}' cy='{cy}' r='{si * R:.1f}' fill='#0b0b0e' />"
+            f"<circle cx='{cx}' cy='{cy}' r='{si * R:.1f}' class='pupil-hole' />"
         )
     else:
         if stype == "dipole_x":
@@ -155,12 +155,12 @@ def _svg_pupil_diagram(lay: Dict[str, Any], smo_source: Any = None) -> str:
         shapes = "".join(arcs)
 
     return f"""
-    <svg width="120" height="120" viewBox="0 0 120 120" style="background:#0b0b0e;border:1px solid #27272a;border-radius:8px;flex-shrink:0;">
-      <circle cx="{cx}" cy="{cy}" r="{R}" fill="none" stroke="#3f3f46" stroke-width="1.2" />
-      <line x1="{cx - R}" y1="{cy}" x2="{cx + R}" y2="{cy}" stroke="#27272a" />
-      <line x1="{cx}" y1="{cy - R}" x2="{cx}" y2="{cy + R}" stroke="#27272a" />
+    <svg class="pupil-svg" width="120" height="120" viewBox="0 0 120 120" style="border-radius:8px;flex-shrink:0;">
+      <circle cx="{cx}" cy="{cy}" r="{R}" fill="none" class="svg-axis" stroke-width="1.2" />
+      <line x1="{cx - R}" y1="{cy}" x2="{cx + R}" y2="{cy}" class="svg-grid" />
+      <line x1="{cx}" y1="{cy - R}" x2="{cx}" y2="{cy + R}" class="svg-grid" />
       {shapes}
-      <text x="60" y="115" text-anchor="middle" fill="#a1a1aa" font-size="9" font-family="Consolas,monospace">{html.escape(stype.upper())} σ {si:.2f}/{so:.2f}</text>
+      <text x="60" y="115" text-anchor="middle" class="svg-axis-lbl" font-size="9" font-family="Consolas,monospace">{html.escape(stype.upper())} σ {si:.2f}/{so:.2f}</text>
     </svg>
     """
 
@@ -196,34 +196,61 @@ def render_html_report(run_payload: Dict[str, Any]) -> str:
         for k, v in (recipe.items() if isinstance(recipe, dict) else [])
     )
 
-    # Smart ledger compaction for very large runs (e.g. 1000 iterations) so print/PDF stays clean
-    ledger_items = list(enumerate(history))
-    omitted_note = ""
-    if len(ledger_items) > 120:
-        kept_idx = {i for i, s in ledger_items if i < 10 or i >= len(ledger_items) - 10 or s.get("accepted")}
-        omitted = len(ledger_items) - len(kept_idx)
-        ledger_items = [(i, s) for i, s in ledger_items if i in kept_idx]
-        omitted_note = f"<p class='small' style='margin-bottom:8px;'>Showing all accepted improvements + first/last 10 steps ({omitted} reverted intermediate iterations omitted from table; all {len(history)} iterations are plotted in the convergence chart above).</p>"
+    # Collapse consecutive REVERTED streaks (>= 3 rows) into one concise plateau summary row so 100-iter reports stay crisp!
+    hist_row_parts: List[str] = []
+    collapsed_total = 0
+    idx = 0
+    n_hist = len(history)
+    while idx < n_hist:
+        s = history[idx]
+        if not s.get("accepted"):
+            j = idx
+            while j < n_hist and not history[j].get("accepted"):
+                j += 1
+            run_len = j - idx
+            if run_len >= 3:
+                collapsed_total += run_len
+                first_m = history[idx].get("metrics", {})
+                last_m = history[j - 1].get("metrics", {})
+                hist_row_parts.append(
+                    f"<tr class='collapsed-row'>"
+                    f"<td class='mono'>{idx}–{j - 1}</td>"
+                    f"<td><em>{run_len} consecutive REVERTED steps collapsed (search radius converged / plateaued)</em></td>"
+                    f"<td><span class='badge rev'>×{run_len} REV</span></td>"
+                    f"<td class='mono'>{float(last_m.get('composite_score', first_m.get('composite_score', 0))):.2f}</td>"
+                    f"<td class='mono'>{float(last_m.get('epe_mean_nm', 0)):.1f} nm</td>"
+                    f"<td class='mono'>{float(last_m.get('l2_pct', 0)):.2f}%</td>"
+                    f"<td class='mono'>{float(last_m.get('pvband_pct', 0)):.1f}%</td>"
+                    f"</tr>"
+                )
+                idx = j
+                continue
+        m_s = s.get("metrics", {})
+        hist_row_parts.append(
+            f"<tr>"
+            f"<td class='mono'>{idx}</td>"
+            f"<td>{_e(s.get('action', ''))}</td>"
+            f"<td><span class='badge {'ok' if s.get('accepted') else 'rev'}'>{'KEPT' if s.get('accepted') else 'REVERTED'}</span></td>"
+            f"<td class='mono'>{float(m_s.get('composite_score', 0)):.2f}</td>"
+            f"<td class='mono'>{float(m_s.get('epe_mean_nm', 0)):.1f} nm</td>"
+            f"<td class='mono'>{float(m_s.get('l2_pct', 0)):.2f}%</td>"
+            f"<td class='mono'>{float(m_s.get('pvband_pct', 0)):.1f}%</td>"
+            f"</tr>"
+        )
+        idx += 1
 
-    hist_rows = "".join(
-        f"<tr>"
-        f"<td class='mono'>{i}</td>"
-        f"<td>{_e(s.get('action', ''))}</td>"
-        f"<td><span class='badge {'ok' if s.get('accepted') else 'rev'}'>{'KEPT' if s.get('accepted') else 'REVERTED'}</span></td>"
-        f"<td class='mono'>{s.get('metrics', {}).get('composite_score', 0):.2f}</td>"
-        f"<td class='mono'>{s.get('metrics', {}).get('epe_mean_nm', 0):.1f} nm</td>"
-        f"<td class='mono'>{s.get('metrics', {}).get('l2_pct', 0):.2f}%</td>"
-        f"<td class='mono'>{s.get('metrics', {}).get('pvband_pct', 0):.1f}%</td>"
-        f"</tr>"
-        for i, s in ledger_items
+    omitted_note = (
+        f"<p class='small' style='margin-bottom:8px;'>Collapsed {collapsed_total} consecutive reverted plateau iterations into summary rows for clean PDF layout (all {n_hist} steps are plotted in the convergence curve above).</p>"
+        if collapsed_total > 0 else ""
     )
+    hist_rows = "".join(hist_row_parts)
 
-    # Scanner physics derived quantities (Rayleigh R = 0.5*lambda/NA, DoF = lambda/NA^2)
-    lam = float(lay.get("wavelength_nm") or 405.0)
-    na = max(float(lay.get("na") or 0.40), 0.05)
+    # Scanner physics derived quantities (Rayleigh R = 0.5*lambda/NA, Immersion DoF = n*lambda/NA^2)
+    lam = float(lay.get("wavelength_nm") or 193.0)
+    na = max(float(lay.get("na") or 1.35), 0.05)
     imm = float(lay.get("immersion_index") or 1.0)
     rayleigh_nm = 0.5 * lam / na
-    dof_nm = lam / (na * na)
+    dof_nm = imm * lam / (na * na)
     smo_src = recipe.get("smo_source") if isinstance(recipe, dict) else None
     pupil_svg = _svg_pupil_diagram(lay, smo_src)
     conv_svg = _svg_convergence_chart(history)
@@ -232,9 +259,9 @@ def render_html_report(run_payload: Dict[str, Any]) -> str:
     hs_after = om.get("hotspots") or []
     hs_rows = "".join(
         f"<tr><td class='mono'>{_e(h.get('kind', ''))}</td>"
-        f"<td class='mono'>{float(h.get('severity_nm', 0)):.1f} nm</td>"
+        f"<td class='mono'>{float(h.get('error_nm', h.get('severity_nm', 0))):.1f} nm</td>"
         f"<td class='mono'>({float(h.get('x_nm', 0)):+.0f}, {float(h.get('y_nm', 0)):+.0f}) nm</td>"
-        f"<td>{_e(h.get('suggestion', ''))}</td></tr>"
+        f"<td>{_e(h.get('recommendation', h.get('suggestion', '')))}</td></tr>"
         for h in hs_after[:12]
     ) or "<tr><td colspan='4' class='small'>No residual hotspots exceeding EPE specification!</td></tr>"
 
@@ -266,12 +293,13 @@ def render_html_report(run_payload: Dict[str, Any]) -> str:
 <meta charset="UTF-8" />
 <title>AutoLitho Lab Report — {_e(lay.get('name', 'Run'))}</title>
 <style>
-  :root {{ --bg:#09090b; --card:#121216; --b:#27272a; --t:#f4f4f5; --m:#a1a1aa; --a:#e5a00d; --ok:#22b26c; --err:#e14456; }}
-  * {{ box-sizing:border-box; margin:0; padding:0; }}
+  :root {{ --bg:#09090b; --card:#121216; --b:#27272a; --t:#f4f4f5; --m:#a1a1aa; --a:#e5a00d; --ok:#22b26c; --err:#e14456; --svg-bg:#0b0b0e; --svg-grid:#27272a; --svg-axis:#52525b; --svg-lbl:#a1a1aa; }}
+  * {{ box-sizing:border-box; margin:0; padding:0; -webkit-print-color-adjust:exact; print-color-adjust:exact; }}
+  html {{ background:var(--bg); }}
   body {{ font-family:"Segoe UI",system-ui,sans-serif; background:var(--bg); color:var(--t); padding:26px; max-width:1120px; margin:0 auto; line-height:1.5; }}
   .mono {{ font-family:"Consolas","JetBrains Mono",monospace; font-variant-numeric:tabular-nums; }}
-  header {{ display:flex; justify-content:space-between; align-items:flex-end; border-bottom:2px solid var(--a); padding-bottom:14px; margin-bottom:18px; }}
-  h1 {{ font-size:23px; letter-spacing:-0.02em; }}
+  header {{ display:flex; justify-content:space-between; align-items:flex-end; border-bottom:2px solid var(--a); padding-bottom:14px; margin-bottom:18px; gap:12px; flex-wrap:wrap; }}
+  h1 {{ font-size:22px; letter-spacing:-0.02em; }}
   h2 {{ font-size:12.5px; text-transform:uppercase; letter-spacing:0.06em; color:var(--a); margin-bottom:10px; }}
   .small {{ font-size:12px; color:var(--m); }}
   .card {{ background:var(--card); border:1px solid var(--b); border-radius:8px; padding:15px; margin-bottom:14px; break-inside:avoid; page-break-inside:avoid; }}
@@ -284,32 +312,64 @@ def render_html_report(run_payload: Dict[str, Any]) -> str:
   .fig img {{ width:100%; display:block; image-rendering:pixelated; }}
   .fig span {{ display:block; padding:5px 4px; font-size:10.5px; color:var(--m); }}
   .param-grid {{ display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }}
-  .param-cell {{ background:rgba(255,255,255,0.02); border:1px solid var(--b); border-radius:6px; padding:7px 10px; }}
+  .param-cell {{ background:rgba(255,255,255,0.025); border:1px solid var(--b); border-radius:6px; padding:7px 10px; }}
   .param-k {{ font-size:10.5px; color:var(--m); }}
   .param-v {{ font-size:12.5px; font-weight:600; margin-top:2px; }}
   .optics-flex {{ display:flex; gap:14px; align-items:center; }}
+  .conv-svg, .pupil-svg {{ background:var(--svg-bg); border:1px solid var(--b); }}
+  .svg-grid {{ stroke:var(--svg-grid); stroke-dasharray:3,3; }}
+  .svg-axis {{ stroke:var(--svg-axis); }}
+  .svg-axis-lbl {{ fill:var(--svg-lbl); }}
+  .pupil-hole {{ fill:var(--svg-bg); }}
   table {{ width:100%; border-collapse:collapse; font-size:11.5px; }}
   th, td {{ text-align:left; padding:6px 8px; border-bottom:1px solid var(--b); }}
   th {{ color:var(--m); font-size:10px; text-transform:uppercase; }}
-  .badge {{ font-size:10px; font-weight:700; padding:2px 6px; border-radius:3px; }}
+  tr.collapsed-row td {{ color:var(--m); background:rgba(255,255,255,0.015); }}
+  .badge {{ font-size:10px; font-weight:700; padding:2px 6px; border-radius:3px; white-space:nowrap; }}
   .badge.ok {{ background:rgba(34,178,108,0.18); color:#86efac; }}
   .badge.rev {{ background:rgba(229,160,13,0.18); color:#fcd34d; }}
-  .print-btn {{ background:var(--a); color:#09090b; border:none; padding:7px 14px; border-radius:6px; font-weight:700; cursor:pointer; }}
+  .print-actions {{ display:flex; gap:8px; align-items:center; }}
+  .print-btn {{ background:var(--a); color:#09090b; border:none; padding:7px 13px; border-radius:6px; font-weight:700; cursor:pointer; font-size:12px; }}
+  .print-btn.secondary {{ background:#1f1f24; color:#e4e4e7; border:1px solid #3f3f46; }}
+  @page {{ size: A4 portrait; margin: 0; }}
   @media print {{
-    body {{ background:#ffffff; color:#111827; padding:10px; }}
-    .card, .kpi, .param-cell {{ background:#f9fafb; border-color:#d1d5db; }}
-    .print-btn {{ display:none; }}
+    html, body {{ background:#09090b !important; color:#f4f4f5 !important; max-width:none; padding:12mm 11mm; min-height:100vh; }}
+    .card, .kpi {{ background:#121216 !important; border-color:#27272a !important; }}
+    .print-actions {{ display:none !important; }}
+    body.paper-print, html:has(body.paper-print) {{
+      --bg:#ffffff; --card:#f8fafc; --b:#cbd5e1; --t:#0f172a; --m:#475569; --a:#b45309; --ok:#15803d;
+      --svg-bg:#ffffff; --svg-grid:#e2e8f0; --svg-axis:#64748b; --svg-lbl:#334155;
+      background:#ffffff !important; color:#0f172a !important;
+    }}
+    body.paper-print .card, body.paper-print .kpi {{ background:#f8fafc !important; border-color:#cbd5e1 !important; }}
+    body.paper-print .param-cell {{ background:#ffffff !important; border-color:#cbd5e1 !important; }}
+    body.paper-print .fig {{ background:#0f172a !important; border-color:#cbd5e1 !important; }}
+    body.paper-print .fig span {{ color:#e2e8f0 !important; }}
+    body.paper-print .badge.ok {{ background:#dcfce7 !important; color:#166534 !important; }}
+    body.paper-print .badge.rev {{ background:#fef3c7 !important; color:#92400e !important; }}
+    body.paper-print tr.collapsed-row td {{ background:#f1f5f9 !important; color:#475569 !important; }}
   }}
 </style>
+<script>
+  function printReport(theme) {{
+    if (theme === 'paper') document.body.classList.add('paper-print');
+    else document.body.classList.remove('paper-print');
+    setTimeout(() => window.print(), 40);
+  }}
+  window.addEventListener('afterprint', () => document.body.classList.remove('paper-print'));
+</script>
 </head>
 <body>
   <header>
     <div>
-      <div class="mono small" style="color:var(--a);">AUTOLITHO STUDIO v6.3 · RESEARCH LITHOGRAPHY REPORT</div>
+      <div class="mono small" style="color:var(--a);">AUTOLITHO STUDIO v6.4 · RESEARCH LITHOGRAPHY REPORT</div>
       <h1>{_e(lay.get('name', 'Lithography Optimization'))}</h1>
-      <div class="small mono">Engine: {_e(run_payload.get('engine_name'))} · Solver: {_e(run_payload.get('optimizer'))} · Window: {_e(lay.get('window_nm', 3200))} nm · Generated: {time.strftime('%Y-%m-%d %H:%M:%S')}</div>
+      <div class="small mono">Engine: {_e(run_payload.get('engine_name'))} · Solver: {_e(run_payload.get('optimizer'))} · Window: {_e(lay.get('window_nm', 1600))} nm · Generated: {time.strftime('%Y-%m-%d %H:%M:%S')}</div>
     </div>
-    <button class="print-btn" onclick="window.print()">Print / Save PDF</button>
+    <div class="print-actions">
+      <button class="print-btn" onclick="printReport('dark')">Save PDF (Dark)</button>
+      <button class="print-btn secondary" onclick="printReport('paper')">Save PDF (Clean Paper)</button>
+    </div>
   </header>
 
   <div class="kpi-row">
@@ -345,9 +405,9 @@ def render_html_report(run_payload: Dict[str, Any]) -> str:
         <div class="param-cell"><div class="param-k">Wavelength (λ)</div><div class="param-v mono">{lam:.1f} nm</div></div>
         <div class="param-cell"><div class="param-k">Numerical Aperture (NA)</div><div class="param-v mono">{na:.2f} (n={imm:.2f})</div></div>
         <div class="param-cell"><div class="param-k">Rayleigh Half-Pitch (0.5λ/NA)</div><div class="param-v mono">{rayleigh_nm:.1f} nm</div></div>
-        <div class="param-cell"><div class="param-k">Depth of Focus (~λ/NA²)</div><div class="param-v mono">{dof_nm:.0f} nm</div></div>
-        <div class="param-cell"><div class="param-k">Dose &amp; Process Window</div><div class="param-v mono">{float(lay.get('dose_nominal', 45)):.1f} mJ ±{float(lay.get('dose_delta_pct', 8)):.0f}% · ±{float(lay.get('defocus_delta_nm', 250)):.0f} nm</div></div>
-        <div class="param-cell"><div class="param-k">Polarization &amp; EPE Spec</div><div class="param-v mono">{_e(lay.get('polarization', 'unpolarized')).upper()} · ≤ {float(lay.get('epe_spec_nm', 45)):.0f} nm</div></div>
+        <div class="param-cell"><div class="param-k">Depth of Focus (~n·λ/NA²)</div><div class="param-v mono">{dof_nm:.0f} nm</div></div>
+        <div class="param-cell"><div class="param-k">Dose &amp; Process Window</div><div class="param-v mono">{float(lay.get('dose_nominal', 26)):.1f} mJ ±{float(lay.get('dose_delta_pct', 8)):.0f}% · ±{float(lay.get('defocus_delta_nm', 70)):.0f} nm</div></div>
+        <div class="param-cell"><div class="param-k">Polarization &amp; EPE Spec</div><div class="param-v mono">{_e(lay.get('polarization', 'azimuthal')).upper()} · ≤ {float(lay.get('epe_spec_nm', 18)):.0f} nm</div></div>
       </div>
     </div>
   </section>

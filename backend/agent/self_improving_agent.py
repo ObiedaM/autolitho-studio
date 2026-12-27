@@ -199,69 +199,72 @@ class SelfImprovingLithoAgent:
         policy: Dict[str, Any],
         step_scale: float,
     ) -> List[tuple[str, str, OPCRecipe]]:
-        """Generate explainable, policy-scaled candidate fixes from real spatial hotspots."""
+        """Generate explainable, policy-scaled candidate fixes scaled to layout CD (supports both 193i & 405nm)."""
         cur = recipe.to_dict()
         m = sim.metrics
         proposals: List[tuple[str, str, OPCRecipe]] = []
+        main_rects = [r for r in layout.rects if r.polarity > 0]
+        min_cd = min((min(r.width, r.height) for r in main_rects), default=400.0)
+        sc = max(0.22, min(1.0, min_cd / 400.0))
 
-        # Proposal 1: Primary multi-hotspot counter-action scaled by evolved policy gains
+        # Proposal 1: Primary multi-hotspot counter-action scaled by evolved policy gains & feature CD
         d1 = dict(cur)
         notes = []
         for h in m.hotspots:
             if h.kind == "CORNER_ROUNDING" and layout.outer_corners:
-                delta = 42.0 * float(policy.get("serif_gain", 1.0)) * step_scale
-                d1["serif_size_nm"] = min(275.0, max(115.0, d1["serif_size_nm"] + delta))
-                d1["serif_offset_nm"] = min(115.0, d1["serif_offset_nm"] + 16.0 * step_scale)
+                delta = 42.0 * sc * float(policy.get("serif_gain", 1.0)) * step_scale
+                d1["serif_size_nm"] = min(275.0 * sc, max(115.0 * sc, d1["serif_size_nm"] + delta))
+                d1["serif_offset_nm"] = min(115.0 * sc, d1["serif_offset_nm"] + 16.0 * sc * step_scale)
                 notes.append(f"Corner rounding ({h.error_nm:.0f}nm) -> serif +{delta:.0f}nm")
             elif h.kind == "LINE_END_PULLBACK" and layout.line_ends:
-                delta = 38.0 * float(policy.get("hammerhead_gain", 1.0)) * step_scale
-                d1["hammerhead_ext_nm"] = min(215.0, max(55.0, d1["hammerhead_ext_nm"] + delta))
-                d1["hammerhead_flare_nm"] = min(145.0, max(25.0, d1["hammerhead_flare_nm"] + 22.0 * step_scale))
+                delta = 38.0 * sc * float(policy.get("hammerhead_gain", 1.0)) * step_scale
+                d1["hammerhead_ext_nm"] = min(215.0 * sc, max(55.0 * sc, d1["hammerhead_ext_nm"] + delta))
+                d1["hammerhead_flare_nm"] = min(145.0 * sc, max(25.0 * sc, d1["hammerhead_flare_nm"] + 22.0 * sc * step_scale))
                 notes.append(f"Pullback ({h.error_nm:.0f}nm) -> hammerhead +{delta:.0f}nm")
             elif h.kind == "INNER_BRIDGING" and layout.inner_corners:
-                delta = 45.0 * float(policy.get("mousebite_gain", 1.0)) * step_scale
-                d1["mousebite_size_nm"] = min(235.0, max(85.0, d1["mousebite_size_nm"] + delta))
-                d1["mousebite_offset_nm"] = min(90.0, d1["mousebite_offset_nm"] + 12.0 * step_scale)
+                delta = 45.0 * sc * float(policy.get("mousebite_gain", 1.0)) * step_scale
+                d1["mousebite_size_nm"] = min(235.0 * sc, max(85.0 * sc, d1["mousebite_size_nm"] + delta))
+                d1["mousebite_offset_nm"] = min(90.0 * sc, d1["mousebite_offset_nm"] + 12.0 * sc * step_scale)
                 notes.append(f"Inner bridging ({h.error_nm:.0f}nm) -> mousebite +{delta:.0f}nm")
             elif h.kind == "CD_BIAS":
                 delta = -float(policy.get("bias_gain", 0.65)) * m.cd_bias_nm * step_scale
-                d1["edge_bias_nm"] = float(np.clip(d1["edge_bias_nm"] + delta, -85.0, 115.0))
+                d1["edge_bias_nm"] = float(np.clip(d1["edge_bias_nm"] + delta, -85.0 * sc, 115.0 * sc))
                 notes.append(f"CD bias ({m.cd_bias_nm:+.0f}nm) -> mask bias {delta:+.0f}nm")
             elif h.kind == "HIGH_PVBAND" and layout.sraf_slots:
-                sw = min(140.0, max(75.0, d1["sraf_width_nm"] + 28.0 * float(policy.get("sraf_gain", 1.0)) * step_scale))
+                sw = min(140.0 * sc, max(75.0 * sc, d1["sraf_width_nm"] + 28.0 * sc * float(policy.get("sraf_gain", 1.0)) * step_scale))
                 d1["sraf_width_nm"] = sw
                 notes.append(f"PVBand ({m.pvband_pct:.1f}%) -> SRAF {sw:.0f}nm")
 
         if not notes:
-            d1["serif_size_nm"] = min(260.0, d1["serif_size_nm"] + 20.0 * step_scale)
+            d1["serif_size_nm"] = min(260.0 * sc, d1["serif_size_nm"] + 20.0 * sc * step_scale)
             notes.append("Fine polish on corner serifs")
         proposals.append(("Primary Hotspot Repair", "; ".join(notes[:3]), OPCRecipe.from_dict(d1)))
 
         # Proposal 2: Aggressive CD-bias neutralization + balanced corners
         d2 = dict(cur)
         bias_fix = -0.85 * m.cd_bias_nm * step_scale
-        d2["edge_bias_nm"] = float(np.clip(cur["edge_bias_nm"] + bias_fix, -85.0, 115.0))
+        d2["edge_bias_nm"] = float(np.clip(cur["edge_bias_nm"] + bias_fix, -85.0 * sc, 115.0 * sc))
         if layout.outer_corners:
-            d2["serif_size_nm"] = min(270.0, max(130.0, cur["serif_size_nm"] + 28.0 * step_scale))
-            d2["serif_offset_nm"] = min(115.0, cur["serif_offset_nm"] + 18.0 * step_scale)
+            d2["serif_size_nm"] = min(270.0 * sc, max(130.0 * sc, cur["serif_size_nm"] + 28.0 * sc * step_scale))
+            d2["serif_offset_nm"] = min(115.0 * sc, cur["serif_offset_nm"] + 18.0 * sc * step_scale)
         if layout.line_ends:
-            d2["hammerhead_ext_nm"] = min(215.0, max(60.0, cur["hammerhead_ext_nm"] + 28.0 * step_scale))
+            d2["hammerhead_ext_nm"] = min(215.0 * sc, max(60.0 * sc, cur["hammerhead_ext_nm"] + 28.0 * sc * step_scale))
         proposals.append(("CD + Corner Joint Compensation", f"Neutralize CD bias ({bias_fix:+.0f}nm) with corner assist", OPCRecipe.from_dict(d2)))
 
         # Proposal 3: Process-window SRAF / Inner-relief exploration
         d3 = dict(cur)
         if layout.sraf_slots:
-            d3["sraf_width_nm"] = 95.0 if cur["sraf_width_nm"] < 30.0 else min(140.0, cur["sraf_width_nm"] + 18.0 * step_scale)
-            d3["sraf_shift_nm"] = float(np.clip(cur["sraf_shift_nm"] + 28.0 * step_scale, -110.0, 150.0))
+            d3["sraf_width_nm"] = (95.0 * sc) if cur["sraf_width_nm"] < (30.0 * sc) else min(140.0 * sc, cur["sraf_width_nm"] + 18.0 * sc * step_scale)
+            d3["sraf_shift_nm"] = float(np.clip(cur["sraf_shift_nm"] + 28.0 * sc * step_scale, -110.0 * sc, 150.0 * sc))
             proposals.append(("SRAF Process-Window Stabilization", "Add/shift sub-resolution assist bars to tighten PVBand", OPCRecipe.from_dict(d3)))
         elif layout.inner_corners:
-            d3["mousebite_size_nm"] = min(235.0, max(100.0, cur["mousebite_size_nm"] + 40.0 * step_scale))
+            d3["mousebite_size_nm"] = min(235.0 * sc, max(100.0 * sc, cur["mousebite_size_nm"] + 40.0 * sc * step_scale))
             proposals.append(("Inner-Corner Mousebite Relief", "Expand clear cutout at concave vertex", OPCRecipe.from_dict(d3)))
 
         # Proposal 4: Anti-overcorrection / MRC pruning check
         d4 = dict(cur)
-        d4["edge_bias_nm"] = float(np.clip(cur["edge_bias_nm"] - 16.0 * step_scale, -85.0, 115.0))
-        d4["serif_size_nm"] = max(0.0, cur["serif_size_nm"] - 22.0 * step_scale)
+        d4["edge_bias_nm"] = float(np.clip(cur["edge_bias_nm"] - 16.0 * sc * step_scale, -85.0 * sc, 115.0 * sc))
+        d4["serif_size_nm"] = max(0.0, cur["serif_size_nm"] - 22.0 * sc * step_scale)
         proposals.append(("Over-Correction Guard", "Back off bias/serif slightly to test for overshoot", OPCRecipe.from_dict(d4)))
 
         return proposals
@@ -346,6 +349,7 @@ class SelfImprovingLithoAgent:
             _notify(st_p, best_out if acc else p_out)
 
         step_scale = 1.0
+        stale_rounds = 0
         for it in range(iterations):
             if cancel_event is not None and cancel_event.is_set():
                 break
@@ -382,9 +386,11 @@ class SelfImprovingLithoAgent:
                 delta_sc = best_out.metrics.composite_score - win_out.metrics.composite_score
                 best_out = win_out
                 best_recipe = win_rec
+                stale_rounds = 0
                 diag_txt = f"KEPT (-{delta_sc:.2f} score) | {reason}"
             else:
                 step_scale *= 0.62
+                stale_rounds += 1
                 diag_txt = f"REVERTED ({win_out.metrics.composite_score:.2f} >= {best_out.metrics.composite_score:.2f}) | Narrowing search radius"
 
             st = OptimizationStep(
@@ -399,6 +405,13 @@ class SelfImprovingLithoAgent:
             _notify(st, best_out if accepted else win_out)
 
             if best_out.metrics.passed_spec and it >= 2:
+                break
+            if iterations > 12 and (stale_rounds >= 10 or step_scale < 0.012):
+                console_bus.emit(
+                    "AGENT",
+                    f"Early-Stop: Converged at score {best_out.metrics.composite_score:.2f} after {stale_rounds} plateau rounds (saved {iterations - it - 1} redundant rounds).",
+                    level="ok",
+                )
                 break
 
         # Promote winning recipe into long-term self-improvement playbook

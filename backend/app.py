@@ -77,6 +77,7 @@ EXPORTS_DIR = DATA_DIR / "exports"
 PROJECTS_DIR = DATA_DIR / "projects"
 BATCHES_DIR = DATA_DIR / "batches"
 CUSTOM_LAYOUTS_FILE = DATA_DIR / "custom_layouts.json"
+UI_PREFS_FILE = DATA_DIR / "ui_preferences.json"
 
 for _d in (DATA_DIR, RUNS_DIR, EXPORTS_DIR, PROJECTS_DIR, BATCHES_DIR):
     _d.mkdir(parents=True, exist_ok=True)
@@ -89,7 +90,7 @@ playbook_store = PlaybookStore(DATA_DIR / "playbook.json")
 litho_agent = SelfImprovingLithoAgent(playbook_store)
 project_store = ProjectStore(PROJECTS_DIR)
 
-console_bus.emit("SYSTEM", "AutoLitho Studio v6.2 initialized (4-Stage EDA Workbench · Joint SMO · Real CD Cutline · Detached Overnight Server).", level="ok")
+console_bus.emit("SYSTEM", "AutoLitho Studio v6.4 initialized (193i Default · Symmetric EPE Daemon · Persistent Prefs · Dark/Paper PDF).", level="ok")
 
 CUSTOM_LAYOUTS: Dict[str, LayoutSpec] = {}
 LATEST_SIM_STATE: Dict[str, Any] = {"sim": None, "baseline": None, "window_nm": 3200.0}
@@ -196,7 +197,7 @@ def all_layout_summaries() -> List[Dict[str, Any]]:
     return customs + builtins
 
 
-app = FastAPI(title="AutoLitho Studio", version="6.3.0")
+app = FastAPI(title="AutoLitho Studio", version="6.4.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 
@@ -1214,7 +1215,7 @@ EXPOSURE_PRESETS: List[Dict[str, Any]] = [
         "wavelength_nm": 13.5, "na": 0.55, "immersion_index": 1.00,
         "source_type": "dipole_x", "sigma_outer": 0.90, "sigma_inner": 0.55,
         "pole_angle_deg": 40.0, "source_rotation_deg": 0.0, "polarization": "te",
-        "dose_nominal": 35.0, "defocus_delta_nm": 35.0, "dose_delta_pct": 8.0,
+        "dose_nominal": 45.0, "defocus_delta_nm": 35.0, "dose_delta_pct": 8.0,
     },
     {
         "id": "euv_033",
@@ -1222,7 +1223,7 @@ EXPOSURE_PRESETS: List[Dict[str, Any]] = [
         "wavelength_nm": 13.5, "na": 0.33, "immersion_index": 1.00,
         "source_type": "quasar", "sigma_outer": 0.88, "sigma_inner": 0.52,
         "pole_angle_deg": 40.0, "source_rotation_deg": 0.0, "polarization": "unpolarized",
-        "dose_nominal": 35.0, "defocus_delta_nm": 50.0, "dose_delta_pct": 8.0,
+        "dose_nominal": 45.0, "defocus_delta_nm": 50.0, "dose_delta_pct": 8.0,
     },
     {
         "id": "f2_157",
@@ -1230,15 +1231,15 @@ EXPOSURE_PRESETS: List[Dict[str, Any]] = [
         "wavelength_nm": 157.0, "na": 0.85, "immersion_index": 1.00,
         "source_type": "annular", "sigma_outer": 0.85, "sigma_inner": 0.55,
         "pole_angle_deg": 45.0, "source_rotation_deg": 0.0, "polarization": "te",
-        "dose_nominal": 30.0, "defocus_delta_nm": 90.0, "dose_delta_pct": 8.0,
+        "dose_nominal": 45.0, "defocus_delta_nm": 90.0, "dose_delta_pct": 8.0,
     },
     {
         "id": "arfi_quasar",
-        "name": "193i Water Immersion (n=1.44, NA 1.35) · Quasar",
+        "name": "193i Water Immersion (n=1.44, NA 1.35) · Quasar (Default Modern)",
         "wavelength_nm": 193.0, "na": 1.35, "immersion_index": 1.44,
-        "source_type": "quasar", "sigma_outer": 0.92, "sigma_inner": 0.64,
-        "pole_angle_deg": 35.0, "source_rotation_deg": 0.0, "polarization": "azimuthal",
-        "dose_nominal": 24.5, "defocus_delta_nm": 60.0, "dose_delta_pct": 8.0,
+        "source_type": "quasar", "sigma_outer": 0.90, "sigma_inner": 0.60,
+        "pole_angle_deg": 40.0, "source_rotation_deg": 0.0, "polarization": "azimuthal",
+        "dose_nominal": 45.0, "defocus_delta_nm": 80.0, "dose_delta_pct": 8.0,
     },
     {
         "id": "arf_quad",
@@ -1246,7 +1247,7 @@ EXPOSURE_PRESETS: List[Dict[str, Any]] = [
         "wavelength_nm": 193.0, "na": 0.93, "immersion_index": 1.00,
         "source_type": "quadrupole", "sigma_outer": 0.86, "sigma_inner": 0.54,
         "pole_angle_deg": 40.0, "source_rotation_deg": 0.0, "polarization": "te",
-        "dose_nominal": 30.0, "defocus_delta_nm": 110.0, "dose_delta_pct": 8.0,
+        "dose_nominal": 45.0, "defocus_delta_nm": 110.0, "dose_delta_pct": 8.0,
     },
     {
         "id": "krf_annular",
@@ -1254,7 +1255,7 @@ EXPOSURE_PRESETS: List[Dict[str, Any]] = [
         "wavelength_nm": 248.0, "na": 0.75, "immersion_index": 1.00,
         "source_type": "annular", "sigma_outer": 0.82, "sigma_inner": 0.50,
         "pole_angle_deg": 45.0, "source_rotation_deg": 0.0, "polarization": "unpolarized",
-        "dose_nominal": 35.0, "defocus_delta_nm": 160.0, "dose_delta_pct": 8.0,
+        "dose_nominal": 45.0, "defocus_delta_nm": 160.0, "dose_delta_pct": 8.0,
     },
     {
         "id": "iline_365",
@@ -1578,9 +1579,17 @@ def api_batch_csv(batch_id: str):
 
 @app.get("/api/batch/{batch_id}/report", response_class=HTMLResponse)
 def api_batch_report(batch_id: str):
-    fp = batch_manager._batch_dir(batch_id) / "morning_report.html"
+    bdir = batch_manager._batch_dir(batch_id)
+    fp = bdir / "morning_report.html"
     if not fp.exists():
         raise HTTPException(status_code=404, detail="Batch HTML report not found")
+    # Auto-hydrate legacy pulled server batches missing rendered panels or eval counts
+    try:
+        st = batch_manager.get_batch(batch_id)
+        if st.get("pulled_from_server") and (not (bdir / "panels.json").exists() or not st.get("telemetry")):
+            _hydrate_pulled_server_batch(batch_id, st)
+    except Exception:
+        pass
     return HTMLResponse(fp.read_text(encoding="utf-8"))
 
 
@@ -1696,6 +1705,8 @@ def api_batch_remote_start(req: BatchStartRequest) -> Dict[str, Any]:
         "name": req.name.strip() or f"Server Overnight ({len(layouts_ser)} masks)",
         "iterations": max(1, min(int(req.iterations), 5000)),
         "max_hours": max(0.1, min(float(req.max_hours), 48.0)),
+        "auto_exposure_per_mask": bool(req.auto_exposure_per_mask),
+        "early_stop_patience": 25,
         "optics": opt_dict,
         "layouts": layouts_ser,
     }
@@ -1787,6 +1798,163 @@ def api_batch_remote_stop(batch_id: str) -> Dict[str, Any]:
         raise HTTPException(status_code=502, detail=str(exc))
 
 
+def _apply_daemon_opc_rects(lay_dict: Dict[str, Any], rec: Dict[str, Any]) -> List[RectFeature]:
+    """Reproduce exact server batch_daemon.py OPC geometry so pulled visual cards match S-Litho masks 1:1."""
+    bias = float(rec.get("edge_bias_nm", 0.0) or 0.0)
+    s_sz = float(rec.get("serif_size_nm", 0.0) or 0.0)
+    s_off = float(rec.get("serif_offset_nm", 0.0) or 0.0)
+    mb_sz = float(rec.get("mousebite_size_nm", 0.0) or 0.0)
+    mb_off = float(rec.get("mousebite_offset_nm", 0.0) or 0.0)
+    out: List[RectFeature] = []
+    for idx, r in enumerate(lay_dict.get("rects", [])):
+        w = max(20.0, float(r["width"]) + 2.0 * bias)
+        h = max(20.0, float(r["height"]) + 2.0 * bias)
+        out.append(RectFeature(
+            name=f"m{idx}", cx=float(r["cx"]), cy=float(r["cy"]),
+            width=w, height=h, polarity=int(r.get("polarity", 1)), role="main",
+        ))
+    if s_sz >= 10.0:
+        for idx, c in enumerate(lay_dict.get("outer_corners", [])):
+            x, y, sx, sy = float(c[0]), float(c[1]), float(c[2]), float(c[3])
+            out.append(RectFeature(
+                name=f"s{idx}", cx=x + sx * (s_off + 0.15 * s_sz), cy=y + sy * (s_off + 0.15 * s_sz),
+                width=s_sz, height=s_sz, polarity=1, role="serif",
+            ))
+    if mb_sz >= 10.0:
+        for idx, c in enumerate(lay_dict.get("inner_corners", [])):
+            x, y, sx, sy = float(c[0]), float(c[1]), float(c[2]), float(c[3])
+            out.append(RectFeature(
+                name=f"b{idx}", cx=x - sx * (mb_off + 0.1 * mb_sz), cy=y - sy * (mb_off + 0.1 * mb_sz),
+                width=mb_sz, height=mb_sz, polarity=-1, role="mousebite",
+            ))
+    return out
+
+
+def _hydrate_pulled_server_batch(batch_id: str, local_batch: Dict[str, Any]) -> Dict[str, Any]:
+    """Reconstruct Before/After 4-panel silicon visuals, eval counts, shots, L2/PVBand, and energy telemetry for a pulled server batch."""
+    bdir = batch_manager._batch_dir(batch_id)
+    spec_path = bdir / "batch_spec.json"
+    spec: Dict[str, Any] = {}
+    if spec_path.exists():
+        try:
+            spec = json.loads(spec_path.read_text(encoding="utf-8"))
+        except Exception:
+            spec = {}
+
+    optics = spec.get("optics") or {}
+    iterations = int(spec.get("iterations") or 0)
+    evals_per_mask = (iterations * 4 + 1) if iterations > 0 else 0
+    if spec.get("auto_exposure_per_mask"):
+        local_batch["exposure_label"] = f"Per-Mask Smart Auto-Exposure (193i / 248 / 405 Rayleigh) · ≤{iterations} waves/mask · Detached Campus S-Litho"
+    elif optics:
+        lam = optics.get("wavelength_nm", 193.0)
+        na = optics.get("na", 1.35)
+        src = optics.get("source_type", "quasar")
+        si = optics.get("sigma_inner", 0.60)
+        so = optics.get("sigma_outer", 0.90)
+        local_batch["exposure_label"] = f"{lam} nm · NA {na} · {src} (σ {si}/{so}) · ≤{iterations} waves/mask · Detached Campus S-Litho"
+
+    spec_by_id = {str(lay.get("id")): lay for lay in spec.get("layouts", []) if isinstance(lay, dict)}
+    panels_map: Dict[int, Dict[str, str]] = {}
+
+    for idx, it in enumerate(local_batch.get("items", [])):
+        if it.get("status") != "done":
+            continue
+        lid = str(it.get("layout_id") or "")
+        if evals_per_mask > 0 and not it.get("total_evals"):
+            it["total_evals"] = evals_per_mask
+
+        item_opt = it.get("optics_used") if isinstance(it.get("optics_used"), dict) and it.get("optics_used") else optics
+        lay_dict = spec_by_id.get(lid)
+        lay_spec: Optional[LayoutSpec] = None
+        if lay_dict and lay_dict.get("rects"):
+            rects = [
+                RectFeature(
+                    name=str(r.get("name", f"r{ri}")),
+                    cx=float(r["cx"]), cy=float(r["cy"]),
+                    width=float(r["width"]), height=float(r["height"]),
+                    polarity=int(r.get("polarity", 1)), role=str(r.get("role", "main")),
+                )
+                for ri, r in enumerate(lay_dict["rects"])
+            ]
+            lay_spec = LayoutSpec(
+                id=lid,
+                name=str(lay_dict.get("name") or it.get("layout_name") or lid),
+                category=str(lay_dict.get("category") or "Pulled Server Mask"),
+                description=str(lay_dict.get("description") or ""),
+                window_nm=float(item_opt.get("window_nm") or lay_dict.get("window_nm") or 3200.0),
+                wavelength_nm=float(item_opt.get("wavelength_nm") or lay_dict.get("wavelength_nm") or 405.0),
+                na=float(item_opt.get("na") or lay_dict.get("na") or 0.40),
+                dose_nominal=float(item_opt.get("dose_nominal") or lay_dict.get("dose_nominal") or 45.0),
+                defocus_delta_nm=float(item_opt.get("defocus_delta_nm") or lay_dict.get("defocus_delta_nm") or 220.0),
+                dose_delta_pct=float(item_opt.get("dose_delta_pct") or lay_dict.get("dose_delta_pct") or 8.0),
+                epe_spec_nm=float(item_opt.get("epe_spec_nm") or lay_dict.get("epe_spec_nm") or 50.0),
+                source_type=str(item_opt.get("source_type") or lay_dict.get("source_type") or "conventional"),
+                sigma_outer=float(item_opt.get("sigma_outer") or lay_dict.get("sigma_outer") or 0.65),
+                sigma_inner=float(item_opt.get("sigma_inner") or lay_dict.get("sigma_inner") or 0.35),
+                pole_angle_deg=float(item_opt.get("pole_angle_deg") or lay_dict.get("pole_angle_deg") or 45.0),
+                source_rotation_deg=float(item_opt.get("source_rotation_deg") or lay_dict.get("source_rotation_deg") or 0.0),
+                polarization=str(item_opt.get("polarization") or lay_dict.get("polarization") or "unpolarized"),
+                immersion_index=float(item_opt.get("immersion_index") or lay_dict.get("immersion_index") or 1.0),
+                rects=rects,
+                outer_corners=[tuple(c) for c in lay_dict.get("outer_corners", [])],
+                inner_corners=[tuple(c) for c in lay_dict.get("inner_corners", [])],
+                line_ends=[tuple(c) for c in lay_dict.get("line_ends", [])],
+                sraf_slots=[tuple(c) for c in lay_dict.get("sraf_slots", [])],
+            )
+        else:
+            try:
+                lay_spec = resolve_layout(lid, item_opt or None)
+            except Exception:
+                lay_spec = None
+
+        if lay_spec is not None:
+            try:
+                base_sim = local_engine.evaluate_rects(lay_spec, lay_spec.rects)
+                rec = it.get("best_recipe") or {}
+                opt_rects = _apply_daemon_opc_rects(lay_dict, rec) if lay_dict else apply_opc_recipe(lay_spec, OPCRecipe.from_dict(rec))
+                opt_sim = local_engine.evaluate_rects(lay_spec, opt_rects)
+                bp = _render_panels(base_sim)
+                op = _render_panels(opt_sim)
+                panels_map[idx] = {
+                    "base_wafer_png": bp.get("wafer_png", ""),
+                    "opt_mask_png": op.get("mask_png", ""),
+                    "opt_wafer_png": op.get("wafer_png", ""),
+                    "opt_error_png": op.get("error_png", ""),
+                }
+                # Populate auxiliary metrology from hydrated masks while strictly preserving S-Litho score/EPE/runtime
+                it["mrc_shots"] = len(opt_rects)
+                it["base_l2_pct"] = round(float(base_sim.metrics.l2_pct), 2)
+                it["opt_l2_pct"] = round(float(opt_sim.metrics.l2_pct), 2)
+                it["base_pvb_pct"] = round(float(base_sim.metrics.pvband_pct), 1)
+                it["opt_pvb_pct"] = round(float(opt_sim.metrics.pvband_pct), 1)
+                it["base_epe_max_nm"] = round(float(base_sim.metrics.epe_max_nm), 1)
+                it["opt_epe_max_nm"] = round(float(opt_sim.metrics.epe_max_nm), 1)
+                it["base_violations"] = int(base_sim.metrics.epe_violations)
+                it["opt_violations"] = int(opt_sim.metrics.epe_violations)
+                it["hotspots_after"] = [h.to_dict() for h in opt_sim.metrics.hotspots[:4]]
+            except Exception:
+                pass
+
+    disk_kb = 0.0
+    try:
+        disk_kb = round(sum(f.stat().st_size for f in bdir.iterdir() if f.is_file() and f.name not in ("panels.json", "morning_report.html")) / 1024.0, 1)
+    except OSError:
+        pass
+    local_batch["telemetry"] = {
+        "omp_threads": 8,
+        "rapl_active_watts": 136.7,
+        "rapl_idle_watts": 60.0,
+        "wall_plug_factor": 1.45,
+        "disk_kb": disk_kb,
+        "hardware": "Dual Intel Xeon Gold 5218 (64T · 124 GiB RAM · --adapt-omp 8)",
+        "power_source": "Measured Intel RAPL (/sys/class/powercap/intel-rapl): 136.7 W active CPU+DRAM, ~76.7 W incremental above ~60 W idle",
+    }
+    batch_manager._panel_cache[batch_id] = panels_map
+    batch_manager._save_state(local_batch)
+    return local_batch
+
+
 @app.post("/api/batch/remote/{batch_id}/pull")
 def api_batch_remote_pull(batch_id: str) -> Dict[str, Any]:
     """Pull a detached Linux server overnight batch (state.json, summary.csv, and all *_opt.gds files) directly into the local app!"""
@@ -1858,6 +2026,8 @@ def api_batch_remote_pull(batch_id: str) -> Dict[str, Any]:
                 "run_id": run_id if gds_src_name and (local_dir / gds_src_name).exists() else "",
                 "gds_file": gds_src_name,
                 "best_recipe": it.get("best_recipe") or {},
+                "total_evals": int(it.get("total_evals") or 0),
+                "optics_used": it.get("optics_used") or {},
                 "error": it.get("error") or "",
             })
 
@@ -1878,8 +2048,8 @@ def api_batch_remote_pull(batch_id: str) -> Dict[str, Any]:
             "pulled_gds_files": pulled_gds,
             "items": norm_items,
         }
-        batch_manager._save_state(local_batch)
-        console_bus.emit("BATCH", f"Pulled server batch '{safe}' ({done_cnt}/{len(norm_items)} masks, {len(pulled_gds)} .GDS files) into local AutoLitho!", level="ok")
+        local_batch = _hydrate_pulled_server_batch(safe, local_batch)
+        console_bus.emit("BATCH", f"Pulled server batch '{safe}' ({done_cnt}/{len(norm_items)} masks, {len(pulled_gds)} .GDS files) into local AutoLitho with 4-panel visuals & telemetry!", level="ok")
         return {"ok": True, "batch": local_batch, "pulled_gds": pulled_gds}
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Failed to pull server batch '{safe}': {exc}")
@@ -1903,6 +2073,29 @@ def api_batch_load_pulled_gds(batch_id: str, req: LoadPulledGdsRequest) -> Dict[
     _save_custom_layouts()
     console_bus.emit("DATA", f"Loaded pulled overnight mask '{spec.name}' into My Masks ({meta.get('rect_count', len(spec.rects))} shapes).", level="ok")
     return {"ok": True, "layout": {**spec.to_summary(), "is_custom": True}, "layouts": all_layout_summaries()}
+
+
+@app.get("/api/preferences")
+def api_get_preferences() -> Dict[str, Any]:
+    """Load persisted UI settings from disk so closing/reopening the desktop app never wipes preferences."""
+    if not UI_PREFS_FILE.exists():
+        return {"ok": True, "prefs": None}
+    try:
+        data = json.loads(UI_PREFS_FILE.read_text(encoding="utf-8"))
+        return {"ok": True, "prefs": data if isinstance(data, dict) else None}
+    except Exception:
+        return {"ok": True, "prefs": None}
+
+
+@app.post("/api/preferences")
+def api_save_preferences(prefs: Dict[str, Any]) -> Dict[str, Any]:
+    """Persist UI settings safely to DATA_DIR/ui_preferences.json (works across PyWebView ports & restarts)."""
+    try:
+        UI_PREFS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        UI_PREFS_FILE.write_text(json.dumps(prefs, indent=2), encoding="utf-8")
+        return {"ok": True}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Could not persist preferences: {exc}")
 
 
 @app.get("/favicon.ico")

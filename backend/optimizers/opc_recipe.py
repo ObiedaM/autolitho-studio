@@ -54,10 +54,10 @@ class OPCRecipe:
         for i, name in enumerate(PARAM_NAMES):
             lo, hi = PARAM_BOUNDS[name]
             val = float(np.clip(vec[i], lo, hi))
-            # Snap tiny sub-MRC features cleanly to 0 (prevents unprintable slivers)
-            if name in ("serif_size_nm", "mousebite_size_nm", "sraf_width_nm") and val < 30.0:
+            # Snap tiny sub-MRC features cleanly to 0 (prevents unprintable slivers while supporting 193i & 405nm scales)
+            if name in ("serif_size_nm", "mousebite_size_nm", "sraf_width_nm") and val < 12.0:
                 val = 0.0
-            if name == "hammerhead_ext_nm" and val < 10.0:
+            if name == "hammerhead_ext_nm" and val < 8.0:
                 val = 0.0
             kwargs[name] = round(val, 2)
         return cls(**kwargs)
@@ -73,10 +73,10 @@ def apply_opc_recipe(layout: LayoutSpec, recipe: OPCRecipe) -> List[RectFeature]
     rects: List[RectFeature] = []
     bias = recipe.edge_bias_nm
 
-    # 1. Biased main features
+    # 1. Biased main features (24 nm floor preserves modern 193i / EUV feature widths without artificial inflation)
     for idx, r in enumerate(layout.rects):
-        w = max(80.0, r.width + 2.0 * bias)
-        h = max(80.0, r.height + 2.0 * bias)
+        w = max(24.0, r.width + 2.0 * bias)
+        h = max(24.0, r.height + 2.0 * bias)
         rects.append(RectFeature(
             name=f"main{idx}",
             cx=r.cx,
@@ -88,7 +88,7 @@ def apply_opc_recipe(layout: LayoutSpec, recipe: OPCRecipe) -> List[RectFeature]
         ))
 
     # 2. Outer corner serifs (compensate corner rounding)
-    if recipe.serif_size_nm >= 30.0 and layout.outer_corners:
+    if recipe.serif_size_nm >= 12.0 and layout.outer_corners:
         s = recipe.serif_size_nm
         off = recipe.serif_offset_nm
         for idx, (cx, cy, sx, sy) in enumerate(layout.outer_corners):
@@ -103,12 +103,12 @@ def apply_opc_recipe(layout: LayoutSpec, recipe: OPCRecipe) -> List[RectFeature]
             ))
 
     # 3. Line-end hammerheads (compensate line-end pullback)
-    if (recipe.hammerhead_ext_nm >= 10.0 or recipe.hammerhead_flare_nm >= 15.0) and layout.line_ends:
-        ext = max(recipe.hammerhead_ext_nm, 20.0)
+    if (recipe.hammerhead_ext_nm >= 8.0 or recipe.hammerhead_flare_nm >= 10.0) and layout.line_ends:
+        ext = max(recipe.hammerhead_ext_nm, 10.0)
         flare = recipe.hammerhead_flare_nm
         for idx, (ex, ey, direction, span_w) in enumerate(layout.line_ends):
             cap_w = span_w + 2.0 * (bias + flare)
-            cap_depth = ext + 70.0
+            cap_depth = ext + max(24.0, min(70.0, span_w * 0.25))
             if direction == "N":
                 cx, cy, w, h = ex, ey + bias + ext - cap_depth / 2.0, cap_w, cap_depth
             elif direction == "S":
@@ -121,14 +121,14 @@ def apply_opc_recipe(layout: LayoutSpec, recipe: OPCRecipe) -> List[RectFeature]
                 name=f"hammer{idx}",
                 cx=round(cx, 2),
                 cy=round(cy, 2),
-                width=round(max(40.0, w), 2),
-                height=round(max(40.0, h), 2),
+                width=round(max(24.0, w), 2),
+                height=round(max(24.0, h), 2),
                 polarity=1,
                 role="hammerhead",
             ))
 
     # 4. Sub-resolution Assist Features (SRAFs / scattering bars -> reduce PVBand!)
-    if recipe.sraf_width_nm >= 30.0 and layout.sraf_slots:
+    if recipe.sraf_width_nm >= 12.0 and layout.sraf_slots:
         sw = recipe.sraf_width_nm
         shift = recipe.sraf_shift_nm
         for idx, (sx, sy, slot_w, slot_h) in enumerate(layout.sraf_slots):
@@ -157,7 +157,7 @@ def apply_opc_recipe(layout: LayoutSpec, recipe: OPCRecipe) -> List[RectFeature]
                 ))
 
     # 5. Inner concave corner mousebites (polarity = -1 clear cutout -> prevents inner corner fill-in)
-    if recipe.mousebite_size_nm >= 30.0 and layout.inner_corners:
+    if recipe.mousebite_size_nm >= 12.0 and layout.inner_corners:
         mb = recipe.mousebite_size_nm
         moff = recipe.mousebite_offset_nm
         for idx, (ix, iy, sx, sy) in enumerate(layout.inner_corners):

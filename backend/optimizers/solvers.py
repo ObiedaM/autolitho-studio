@@ -191,6 +191,8 @@ def run_gwo_opc(
         _emit_progress(on_progress, step_init, alpha_out)
 
     # GWO Main Iterations
+    stale_waves = 0
+    patience = 10 if isinstance(engine, SLithoSSHEngine) else 16
     for it in range(iterations):
         if cancel_event is not None and cancel_event.is_set():
             break
@@ -263,7 +265,19 @@ def run_gwo_opc(
         history.append(step_rec)
         _emit_progress(on_progress, step_rec, alpha_out if improved else wave_best_out)
 
+        if improved:
+            stale_waves = 0
+        else:
+            stale_waves += 1
+
         if alpha_out.metrics.passed_spec and it >= 2:
+            break
+        if iterations > patience and stale_waves >= patience:
+            console_bus.emit(
+                "AGENT",
+                f"Early-Stop (GWO): Converged at alpha {alpha_score:.2f} after {stale_waves} plateau waves (saved {iterations - it - 1} redundant waves).",
+                level="ok",
+            )
             break
 
     base_sc = max(baseline.metrics.composite_score, 1e-6)
@@ -334,6 +348,10 @@ def run_adaptive_opc(
         _emit_progress(on_progress, st, seed_out)
 
     step_scale = 1.0
+    stale_rounds = 0
+    main_rects = [r for r in layout.rects if r.polarity > 0]
+    min_cd = min((min(r.width, r.height) for r in main_rects), default=400.0)
+    sc = max(0.22, min(1.0, min_cd / 400.0))
     for it in range(iterations):
         if cancel_event is not None and cancel_event.is_set():
             break
@@ -341,58 +359,58 @@ def run_adaptive_opc(
         cur = best_recipe.to_dict()
         cands: List[tuple[str, OPCRecipe]] = []
 
-        # Candidate 1: Directly counteract top diagnosed hotspots
+        # Candidate 1: Directly counteract top diagnosed hotspots (CD-scaled for 193i & 405nm)
         d1 = dict(cur)
         reasons = []
         for h in best_out.metrics.hotspots:
             if h.kind == "CORNER_ROUNDING" and layout.outer_corners:
-                d1["serif_size_nm"] = min(260.0, max(120.0, d1["serif_size_nm"] + 45.0 * step_scale))
-                d1["serif_offset_nm"] = min(110.0, d1["serif_offset_nm"] + 15.0 * step_scale)
+                d1["serif_size_nm"] = min(260.0 * sc, max(120.0 * sc, d1["serif_size_nm"] + 45.0 * sc * step_scale))
+                d1["serif_offset_nm"] = min(110.0 * sc, d1["serif_offset_nm"] + 15.0 * sc * step_scale)
                 reasons.append("boost serifs")
             elif h.kind == "LINE_END_PULLBACK" and layout.line_ends:
-                d1["hammerhead_ext_nm"] = min(210.0, max(55.0, d1["hammerhead_ext_nm"] + 40.0 * step_scale))
-                d1["hammerhead_flare_nm"] = min(140.0, max(25.0, d1["hammerhead_flare_nm"] + 25.0 * step_scale))
+                d1["hammerhead_ext_nm"] = min(210.0 * sc, max(55.0 * sc, d1["hammerhead_ext_nm"] + 40.0 * sc * step_scale))
+                d1["hammerhead_flare_nm"] = min(140.0 * sc, max(25.0 * sc, d1["hammerhead_flare_nm"] + 25.0 * sc * step_scale))
                 reasons.append("extend hammerheads")
             elif h.kind == "INNER_BRIDGING" and layout.inner_corners:
-                d1["mousebite_size_nm"] = min(220.0, max(90.0, d1["mousebite_size_nm"] + 45.0 * step_scale))
+                d1["mousebite_size_nm"] = min(220.0 * sc, max(90.0 * sc, d1["mousebite_size_nm"] + 45.0 * sc * step_scale))
                 reasons.append("deepen mousebite")
             elif h.kind == "CD_BIAS":
                 # Positive cd_bias_nm = wafer over-printed -> shrink mask bias
                 delta = -0.55 * best_out.metrics.cd_bias_nm * step_scale
-                d1["edge_bias_nm"] = float(np.clip(d1["edge_bias_nm"] + delta, -80.0, 110.0))
+                d1["edge_bias_nm"] = float(np.clip(d1["edge_bias_nm"] + delta, -80.0 * sc, 110.0 * sc))
                 reasons.append(f"bias {delta:+.0f}nm")
             elif h.kind == "HIGH_PVBAND" and layout.sraf_slots:
-                d1["sraf_width_nm"] = min(135.0, max(75.0, d1["sraf_width_nm"] + 30.0 * step_scale))
+                d1["sraf_width_nm"] = min(135.0 * sc, max(75.0 * sc, d1["sraf_width_nm"] + 30.0 * sc * step_scale))
                 reasons.append("tune SRAFs")
         if not reasons:
-            d1["serif_size_nm"] = min(250.0, d1["serif_size_nm"] + 25.0 * step_scale)
+            d1["serif_size_nm"] = min(250.0 * sc, d1["serif_size_nm"] + 25.0 * sc * step_scale)
             reasons.append("fine serif polish")
         cands.append(("Diagnostic Fix (" + ", ".join(reasons[:3]) + ")", OPCRecipe.from_dict(d1)))
 
         # Candidate 2: Bias + Serif aggressive exploration
         d2 = dict(cur)
-        d2["edge_bias_nm"] = float(np.clip(cur["edge_bias_nm"] - 0.8 * best_out.metrics.cd_bias_nm, -80.0, 110.0))
+        d2["edge_bias_nm"] = float(np.clip(cur["edge_bias_nm"] - 0.8 * best_out.metrics.cd_bias_nm * step_scale, -80.0 * sc, 110.0 * sc))
         if layout.outer_corners:
-            d2["serif_size_nm"] = min(260.0, max(140.0, cur["serif_size_nm"] + 30.0 * step_scale))
+            d2["serif_size_nm"] = min(260.0 * sc, max(140.0 * sc, cur["serif_size_nm"] + 30.0 * sc * step_scale))
         if layout.line_ends:
-            d2["hammerhead_ext_nm"] = min(210.0, max(65.0, cur["hammerhead_ext_nm"] + 25.0 * step_scale))
+            d2["hammerhead_ext_nm"] = min(210.0 * sc, max(65.0 * sc, cur["hammerhead_ext_nm"] + 25.0 * sc * step_scale))
         cands.append(("Bias + Corner Co-Optimization", OPCRecipe.from_dict(d2)))
 
         # Candidate 3: Conservative pull-back / MRC cleanup (guards against over-correction)
         d3 = dict(cur)
-        d3["edge_bias_nm"] = cur["edge_bias_nm"] - 14.0 * step_scale
-        d3["serif_size_nm"] = max(0.0, cur["serif_size_nm"] - 25.0 * step_scale)
+        d3["edge_bias_nm"] = cur["edge_bias_nm"] - 14.0 * sc * step_scale
+        d3["serif_size_nm"] = max(0.0, cur["serif_size_nm"] - 25.0 * sc * step_scale)
         cands.append(("Anti-Overcorrection Step", OPCRecipe.from_dict(d3)))
 
         # Candidate 4: SRAF / Process Window hardening (or inner-corner relief)
         d4 = dict(cur)
         if layout.sraf_slots:
-            d4["sraf_width_nm"] = 95.0 if cur["sraf_width_nm"] < 30.0 else min(140.0, cur["sraf_width_nm"] + 20.0 * step_scale)
-            d4["sraf_shift_nm"] = cur["sraf_shift_nm"] + (25.0 if it % 2 == 0 else -25.0) * step_scale
+            d4["sraf_width_nm"] = (95.0 * sc) if cur["sraf_width_nm"] < (30.0 * sc) else min(140.0 * sc, cur["sraf_width_nm"] + 20.0 * sc * step_scale)
+            d4["sraf_shift_nm"] = cur["sraf_shift_nm"] + (25.0 if it % 2 == 0 else -25.0) * sc * step_scale
             cands.append(("Process Window SRAF Tuning", OPCRecipe.from_dict(d4)))
         elif layout.inner_corners:
-            d4["mousebite_size_nm"] = min(230.0, cur["mousebite_size_nm"] + 35.0 * step_scale)
-            d4["mousebite_offset_nm"] = cur["mousebite_offset_nm"] + 15.0 * step_scale
+            d4["mousebite_size_nm"] = min(230.0 * sc, cur["mousebite_size_nm"] + 35.0 * sc * step_scale)
+            d4["mousebite_offset_nm"] = cur["mousebite_offset_nm"] + 15.0 * sc * step_scale
             cands.append(("Inner Corner Mousebite Tuning", OPCRecipe.from_dict(d4)))
 
         outs = _eval_many(engine, layout, [apply_opc_recipe(layout, r) for _, r in cands], weights=weights)
@@ -405,8 +423,10 @@ def run_adaptive_opc(
         if accepted:
             best_out = win_out
             best_recipe = win_rec
+            stale_rounds = 0
         else:
             step_scale *= 0.6
+            stale_rounds += 1
 
         st = OptimizationStep(
             step=len(history),
@@ -424,6 +444,13 @@ def run_adaptive_opc(
         _emit_progress(on_progress, st, best_out if accepted else win_out)
 
         if best_out.metrics.passed_spec and it >= 3:
+            break
+        if iterations > 10 and (stale_rounds >= 8 or step_scale < 0.015):
+            console_bus.emit(
+                "AGENT",
+                f"Early-Stop (Adaptive OPC): Converged at score {best_out.metrics.composite_score:.2f} after {stale_rounds} plateau rounds (saved {iterations - it - 1} redundant rounds).",
+                level="ok",
+            )
             break
 
     base_sc = max(baseline.metrics.composite_score, 1e-6)
@@ -711,6 +738,8 @@ def run_smo_gwo(
         history.append(st_w0)
         _emit_progress(on_progress, st_w0, best_out)
 
+    stale_waves = 0
+    smo_patience = 10 if isinstance(engine, SLithoSSHEngine) else 16
     for it in range(1, iterations + 1):
         if cancel_event is not None and cancel_event.is_set():
             break
@@ -768,6 +797,17 @@ def run_smo_gwo(
         )
         history.append(st)
         _emit_progress(on_progress, st, best_out)
+        if improved:
+            stale_waves = 0
+        else:
+            stale_waves += 1
+        if iterations > smo_patience and stale_waves >= smo_patience:
+            console_bus.emit(
+                "AGENT",
+                f"Early-Stop (Joint SMO): Converged at alpha {alpha_score:.2f} after {stale_waves} plateau waves (saved {iterations - it} redundant waves).",
+                level="ok",
+            )
+            break
 
     win_rec, win_src, _ = _decode_wolf(alpha_pos)
     base_sc = max(baseline.metrics.composite_score, 1e-6)
