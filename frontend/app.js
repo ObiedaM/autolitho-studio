@@ -93,6 +93,7 @@ function switchView(viewName) {
     renderBatchChecklist();
     loadBatchArchive();
     updateBatchExposureBadge();
+    updateSuggestedBatchIters();
   }
 }
 
@@ -112,6 +113,7 @@ function setEngineMode(mode) {
   state.engineMode = mode;
   $("btnEngineLocal").classList.toggle("active", mode === "local");
   $("btnEngineSlitho").classList.toggle("active", mode === "slitho");
+  updateSuggestedWorkIters();
   saveUserPrefs();
   if (mode === "slitho" && !state.serverOnline) {
     setBusy(false, "S-Litho selected — configure or verify SSH in Server if off-campus.");
@@ -1510,13 +1512,43 @@ function bindEvents() {
     };
   });
   if ($("iterInput")) $("iterInput").onchange = saveUserPrefs;
-  if ($("packInput")) $("packInput").onchange = saveUserPrefs;
+  if ($("packInput")) {
+    $("packInput").oninput = updateSuggestedWorkIters;
+    $("packInput").onchange = () => { updateSuggestedWorkIters(); saveUserPrefs(); };
+  }
+  if ($("btnSuggestWorkIters")) {
+    $("btnSuggestWorkIters").onclick = () => {
+      const rec = computeSuggestedWorkIters();
+      if ($("iterInput")) $("iterInput").value = String(rec.iters);
+      saveUserPrefs();
+    };
+  }
+  if ($("btnSuggestBatchIters")) {
+    $("btnSuggestBatchIters").onclick = () => {
+      const rec = computeSuggestedBatchIters();
+      if ($("batchItersInput")) $("batchItersInput").value = String(rec.iters);
+      if ($("batchHoursInput") && parseFloat($("batchHoursInput").value || "8") > 48) {
+        $("batchHoursInput").value = String(rec.hours);
+      }
+      saveUserPrefs();
+    };
+  }
+  document.querySelectorAll(".batch-solver-chk").forEach((c) => {
+    c.addEventListener("change", () => { updateSuggestedBatchIters(); saveUserPrefs(); });
+  });
+  if ($("batchEngineSelect")) {
+    $("batchEngineSelect").addEventListener("change", () => { updateSuggestedBatchIters(); updateBatchExposureBadge(); });
+  }
+  if ($("batchAutoExposure")) {
+    $("batchAutoExposure").addEventListener("change", () => { updateBatchExposureBadge(); saveUserPrefs(); });
+  }
   if ($("chkPlaybook")) $("chkPlaybook").onchange = saveUserPrefs;
   if ($("chkSlithoSignoff")) $("chkSlithoSignoff").onchange = saveUserPrefs;
   $("solverSelect").onchange = (e) => {
     const v = e.target.value;
     $("packWrap").classList.toggle("hidden", v !== "gwo_opc" && v !== "smo_gwo");
     $("signoffWrap").classList.toggle("hidden", v !== "gradient_ilt");
+    updateSuggestedWorkIters();
     saveUserPrefs();
   };
 
@@ -1745,6 +1777,8 @@ async function init() {
     await loadExposurePresets();
     await loadSshConfig();
     refreshExposureLabels();
+    updateSuggestedWorkIters();
+    updateSuggestedBatchIters();
     drawPupilCanvas();
     startConsoleStream();
     drawSvgChart("convChart", []);
@@ -2573,11 +2607,92 @@ function refreshExposureLabels() {
   updateBatchExposureBadge();
 }
 
+function computeSuggestedWorkIters() {
+  const solver = $("solverSelect")?.value || "agentic_opc";
+  const isSlitho = state.engineMode === "slitho";
+  const pack = Math.max(4, parseInt($("packInput")?.value || "6", 10));
+  if (solver === "agentic_opc" || solver === "adaptive_opc") {
+    return { iters: isSlitho ? 12 : 15, note: "Diagnostic OPC converges in 6–14 rounds & auto early-stops" };
+  }
+  if (solver === "gwo_opc") {
+    const n = isSlitho ? Math.max(12, Math.round(120 / pack)) : Math.max(25, Math.round((25 * 9) / pack));
+    return { iters: n, note: `Mirjalili GWO sweet spot (N ≈ 25·D/P, D=9, pack=${pack}) + early-stop` };
+  }
+  if (solver === "smo_gwo") {
+    const n = isSlitho ? Math.max(12, Math.round(120 / pack)) : Math.max(35, Math.round((25 * 13) / pack));
+    return { iters: n, note: `13D Joint SMO sweet spot (N ≈ 25·D/P, D=13, pack=${pack}) + early-stop` };
+  }
+  if (solver === "gradient_ilt") {
+    return { iters: 35, note: "Runs 175 Adam steps (5× multiplier) — sweet spot before binary lock-in" };
+  }
+  if (solver === "openilt_github") {
+    return { iters: 30, note: "Runs 60 PyTorch OpenILT iterations (2× multiplier)" };
+  }
+  return { iters: 15, note: "Recommended default with automatic early stopping" };
+}
+
+function updateSuggestedWorkIters() {
+  const btn = $("btnSuggestWorkIters");
+  if (!btn) return;
+  const rec = computeSuggestedWorkIters();
+  btn.textContent = `★ Suggested: ${rec.iters}`;
+  btn.title = `${rec.note}. Click to apply.`;
+}
+
+function computeSuggestedBatchIters() {
+  const mode = $("batchEngineSelect")?.value || "local";
+  const solvers = Array.from(document.querySelectorAll(".batch-solver-chk:checked")).map((c) => c.value);
+  const hasIlt = solvers.includes("gradient_ilt") || solvers.includes("openilt_github");
+  if (mode === "remote_detached") {
+    return {
+      iters: 250,
+      hours: 12,
+      hint: "Detached S-Litho: 250 cap (early-stops ~30–60 waves ≈ 2–4m/mask)",
+    };
+  }
+  if (mode === "slitho") {
+    return {
+      iters: 20,
+      hours: 6,
+      hint: "Interactive SSH S-Litho: 20 iters/mask (auto early-stops on plateau)",
+    };
+  }
+  if (hasIlt) {
+    return {
+      iters: 60,
+      hours: 4,
+      hint: "Local + ILT: 60 (=300 Adam / 120 OpenILT steps; OPC/SMO early-stop)",
+    };
+  }
+  return {
+    iters: 80,
+    hours: 2,
+    hint: "Local OPC/GWO/SMO: 80 cap (fast seconds/mask with early-stop)",
+  };
+}
+
+function updateSuggestedBatchIters() {
+  const rec = computeSuggestedBatchIters();
+  if ($("btnSuggestBatchIters")) {
+    $("btnSuggestBatchIters").textContent = `★ Use ${rec.iters}`;
+    $("btnSuggestBatchIters").title = `${rec.hint}. Click to apply.`;
+  }
+  if ($("batchSuggestHint")) {
+    $("batchSuggestHint").textContent = rec.hint;
+  }
+}
+
 function updateBatchExposureBadge() {
   const b = $("batchExpBadge");
   if (!b) return;
+  if ($("batchAutoExposure")?.checked) {
+    b.textContent = "Auto-Match per mask (193i / 248 / 405 Rayleigh)";
+    b.style.color = "#22b26c";
+    return;
+  }
   const o = readOpticsOverride();
-  b.textContent = `${o.wavelength_nm}nm · NA ${o.na.toFixed(2)} · ${o.source_type} (σ ${o.sigma_inner}/${o.sigma_outer})`;
+  b.textContent = `Fixed: ${o.wavelength_nm}nm · NA ${o.na.toFixed(2)} · ${o.source_type} (σ ${o.sigma_inner}/${o.sigma_outer})`;
+  b.style.color = "";
 }
 
 async function loadExposurePresets() {

@@ -90,7 +90,8 @@ def _svg_convergence_chart(history: List[Dict[str, Any]]) -> str:
             for p in pts
         )
 
-    p0, p1 = pts[0], pts[-1]
+    p0 = pts[0]
+    p_best = min((p for p in pts if p["kept"]), key=lambda x: x["score"], default=pts[-1])
     return f"""
     <div style="overflow-x:auto;">
       <svg class="conv-svg" viewBox="0 0 {W} {H}" style="width:100%;max-width:{W}px;height:auto;display:block;border-radius:6px;">
@@ -103,10 +104,10 @@ def _svg_convergence_chart(history: List[Dict[str, Any]]) -> str:
         <polyline fill="none" stroke="#0284c7" stroke-width="1.6" stroke-dasharray="5,3" points="{l2_pts}" />
         <polyline fill="none" stroke="#9333ea" stroke-width="1.4" stroke-dasharray="2,3" points="{pvb_pts}" />
         {dots}
-        <text x="{PL + 10}" y="{PT + 13}" fill="#d97706" font-size="10.5" font-weight="600" font-family="Consolas,monospace">● Composite Score ({p0['score']:.1f} → {p1['score']:.1f})</text>
-        <text x="{PL + 245}" y="{PT + 13}" fill="#16a34a" font-size="10.5" font-weight="600" font-family="Consolas,monospace">● Mean EPE nm ({p0['epe']:.1f} → {p1['epe']:.1f})</text>
-        <text x="{PL + 470}" y="{PT + 13}" fill="#0284c7" font-size="10.5" font-weight="600" font-family="Consolas,monospace">-- L2 % ({p0['l2']:.1f} → {p1['l2']:.1f})</text>
-        <text x="{PL + 665}" y="{PT + 13}" fill="#9333ea" font-size="10.5" font-weight="600" font-family="Consolas,monospace">·· PVBand % ({p0['pvb']:.1f} → {p1['pvb']:.1f})</text>
+        <text x="{PL + 10}" y="{PT + 13}" fill="#d97706" font-size="10.5" font-weight="600" font-family="Consolas,monospace">● Score ({p0['score']:.1f} → {p_best['score']:.1f} best)</text>
+        <text x="{PL + 245}" y="{PT + 13}" fill="#16a34a" font-size="10.5" font-weight="600" font-family="Consolas,monospace">● EPE nm ({p0['epe']:.1f} → {p_best['epe']:.1f})</text>
+        <text x="{PL + 470}" y="{PT + 13}" fill="#0284c7" font-size="10.5" font-weight="600" font-family="Consolas,monospace">-- L2 % ({p0['l2']:.1f} → {p_best['l2']:.1f})</text>
+        <text x="{PL + 665}" y="{PT + 13}" fill="#9333ea" font-size="10.5" font-weight="600" font-family="Consolas,monospace">·· PVBand % ({p0['pvb']:.1f} → {p_best['pvb']:.1f})</text>
       </svg>
     </div>
     """

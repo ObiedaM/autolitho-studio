@@ -103,7 +103,7 @@
             <section class="card">
               <div class="card-head">
                 <span class="card-title"><span class="simple-step">02 ·</span> Automate Photomask</span>
-                <button id="opticsSummaryTag" class="text-btn mono" type="button" title="Click to adjust Exposure &amp; Illumination (Annular, Dipole, NA, Wavelength)">405nm · NA 0.40 · Conv ▾</button>
+                <button id="opticsSummaryTag" class="text-btn mono" type="button" title="Click to adjust Exposure &amp; Illumination (Annular, Dipole, NA, Wavelength)">193nm · NA 1.35 · Quasar ▾</button>
               </div>
 
               <p class="simple-only help-copy" style="margin-bottom:8px;">
@@ -124,7 +124,7 @@
                 <div class="form-grid-2">
                   <div>
                     <label class="field-lbl" for="iterInput">Iterations (1 – 5000)</label>
-                    <input id="iterInput" class="input mono" type="number" min="1" max="5000" step="1" value="4" />
+                    <input id="iterInput" class="input mono" type="number" min="1" max="5000" step="1" value="12" />
                   </div>
                   <div id="packWrap" class="hidden">
                     <label class="field-lbl" for="packInput">Wolf Pack (4 – 32)</label>
@@ -132,11 +132,11 @@
                   </div>
                 </div>
                 <div class="iter-chips" style="margin-top:5px;">
-                  <button type="button" class="chip-btn" data-iter-preset="5">5</button>
-                  <button type="button" class="chip-btn" data-iter-preset="20">20</button>
+                  <button type="button" id="btnSuggestWorkIters" class="chip-btn" style="border-color:rgba(229,160,13,0.55);color:#fcd34d;" title="Apply physics-calibrated iteration count (N ≈ 25·D/P with automatic early stopping)">★ Suggested: 12</button>
+                  <button type="button" class="chip-btn" data-iter-preset="10">10</button>
+                  <button type="button" class="chip-btn" data-iter-preset="30">30</button>
                   <button type="button" class="chip-btn" data-iter-preset="100">100</button>
-                  <button type="button" class="chip-btn" data-iter-preset="500">500</button>
-                  <button type="button" class="chip-btn" data-iter-preset="1000">1000</button>
+                  <button type="button" class="chip-btn" data-iter-preset="300">300</button>
                 </div>
               </div>
 
@@ -570,8 +570,12 @@
                 </select>
               </div>
               <div>
-                <label class="field-lbl">Iterations / Mask (1 – 5000)</label>
-                <input id="batchItersInput" class="input mono" type="number" min="1" max="5000" value="10" />
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                  <label class="field-lbl" style="margin:0;">Iterations / Mask (1 – 5000)</label>
+                  <button type="button" id="btnSuggestBatchIters" class="text-btn mono" style="font-size:10.5px;color:#fcd34d;" title="Click to apply recommended iteration sweet spot for current mode &amp; solvers">★ Use 60</button>
+                </div>
+                <input id="batchItersInput" class="input mono" type="number" min="1" max="5000" value="60" style="margin-top:4px;" />
+                <div id="batchSuggestHint" class="mono muted-xs" style="margin-top:3px;font-size:10px;">Sweet spot: 60 (early-stops automatically on plateau)</div>
               </div>
               <div>
                 <label class="field-lbl">Max Time Budget (Hours)</label>
