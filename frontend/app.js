@@ -2574,7 +2574,7 @@ function drawCutlineSvg(res) {
     <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}" stroke="rgba(255,255,255,0.12)" />
     <line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="rgba(255,255,255,0.12)" />
     <line x1="${padL}" y1="${thY.toFixed(1)}" x2="${W - padR}" y2="${thY.toFixed(1)}" stroke="#e5a00d" stroke-width="1" stroke-dasharray="4 3" />
-    <text x="${W - padR - 4}" y="${(thY - 3).toFixed(1)}" text-anchor="end" fill="#e5a00d" font-size="9" font-family="JetBrains Mono,monospace">Resist Thresh (0.30)</text>
+    <text x="${W - padR - 4}" y="${(thY - 3).toFixed(1)}" text-anchor="end" fill="#e5a00d" font-size="9" font-family="JetBrains Mono,monospace">Resist Thresh (${Number(res.threshold || 0.3).toFixed(2)})</text>
     ${bands}
     <polyline fill="none" stroke="#f4f4f5" stroke-width="1.8" points="${pts}" />
     <text x="${padL}" y="${H - 4}" fill="#71717a" font-size="9" font-family="JetBrains Mono,monospace">0 nm</text>

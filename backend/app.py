@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import numpy as np
+from scipy import ndimage
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Response, StreamingResponse
@@ -93,7 +94,7 @@ project_store = ProjectStore(PROJECTS_DIR)
 console_bus.emit("SYSTEM", "AutoLitho Studio v6.4 initialized (193i Default · Symmetric EPE Daemon · Persistent Prefs · Dark/Paper PDF).", level="ok")
 
 CUSTOM_LAYOUTS: Dict[str, LayoutSpec] = {}
-LATEST_SIM_STATE: Dict[str, Any] = {"sim": None, "baseline": None, "window_nm": 3200.0}
+LATEST_SIM_STATE: Dict[str, Any] = {"sim": None, "baseline": None, "window_nm": 3200.0, "dose_nominal": 45.0}
 
 
 def _serialize_layout(spec: LayoutSpec) -> Dict[str, Any]:
@@ -304,6 +305,7 @@ def _pack_opt_result(layout: LayoutSpec, res: OptimizationResult) -> Dict[str, A
     LATEST_SIM_STATE["sim"] = res.best
     LATEST_SIM_STATE["baseline"] = res.baseline
     LATEST_SIM_STATE["window_nm"] = layout.window_nm
+    LATEST_SIM_STATE["dose_nominal"] = float(layout.dose_nominal)
     return payload
 
 
@@ -908,6 +910,7 @@ def api_simulate(req: SimulateRequest) -> Dict[str, Any]:
     LATEST_SIM_STATE["sim"] = sim
     LATEST_SIM_STATE["baseline"] = base_sim
     LATEST_SIM_STATE["window_nm"] = layout.window_nm
+    LATEST_SIM_STATE["dose_nominal"] = float(layout.dose_nominal)
     console_bus.emit("SIM", f"Result: Score={sim.metrics.composite_score:.2f} | EPE={sim.metrics.epe_mean_nm:.1f}nm | L2={sim.metrics.l2_pct:.2f}% | PVB={sim.metrics.pvband_pct:.1f}%", level="ok")
     sim_panels = _render_panels(sim)
     base_panels = _render_panels(base_sim) if base_sim is not sim else sim_panels
@@ -1623,41 +1626,92 @@ def api_metrology_cutline(req: CutlineRequest) -> Dict[str, Any]:
     if sim is None:
         raise HTTPException(status_code=400, detail="No active simulation available yet.")
     win = float(LATEST_SIM_STATE.get("window_nm", 3200.0))
+    dose_nom = float(LATEST_SIM_STATE.get("dose_nominal", 45.0))
+    dose_nom_scale = max(0.35, min(dose_nom / 45.0, 2.5))
+    eff_th = 0.30 / dose_nom_scale
+
     n_grid = sim.target.shape[0]
     length_nm = float(np.hypot(req.x1_nm - req.x0_nm, req.y1_nm - req.y0_nm))
     if length_nm < 10.0:
         raise HTTPException(status_code=400, detail="Cutline too short (drag at least 10 nm).")
 
-    n_pts = 96
+    px_nm = win / float(n_grid)
+    n_pts = max(96, min(256, int(np.ceil(length_nm / max(px_nm * 0.5, 1.0))) + 1))
+    s_vals = np.linspace(0.0, length_nm, n_pts)
+    ds = length_nm / max(n_pts - 1, 1)
     xs = np.linspace(req.x0_nm, req.x1_nm, n_pts)
     ys = np.linspace(req.y0_nm, req.y1_nm, n_pts)
-    cols = np.clip(((xs / win) + 0.5) * (n_grid - 1), 0, n_grid - 1)
-    rows = np.clip((0.5 - (ys / win)) * (n_grid - 1), 0, n_grid - 1)
-    ci = np.rint(cols).astype(int)
-    ri = np.rint(rows).astype(int)
 
-    t_prof = sim.target[ri, ci].astype(float)
-    m_prof = sim.mask[ri, ci].astype(float)
-    a_prof = sim.aerial_nom[ri, ci].astype(float)
-    w_prof = sim.wafer_nom[ri, ci].astype(float)
-    wmin_prof = sim.wafer_min[ri, ci].astype(float)
-    wmax_prof = sim.wafer_max[ri, ci].astype(float)
+    # Exact pixel-center coordinate inverse of rasterize_rects / metrics.py
+    cols = np.clip(((xs / win) + 0.5) * n_grid - 0.5, 0.0, float(n_grid - 1))
+    rows = np.clip((0.5 - (ys / win)) * n_grid - 0.5, 0.0, float(n_grid - 1))
+    coords = np.vstack([rows, cols])
 
-    ds = length_nm / max(n_pts - 1, 1)
-    target_cd = round(float(np.sum(t_prof > 0.5)) * ds, 1)
-    mask_cd = round(float(np.sum(m_prof > 0.5)) * ds, 1)
-    wafer_cd = round(float(np.sum(w_prof > 0.5)) * ds, 1)
-    wafer_min_cd = round(float(np.sum(wmin_prof > 0.5)) * ds, 1)
-    wafer_max_cd = round(float(np.sum(wmax_prof > 0.5)) * ds, 1)
+    # Bilinear interpolation eliminates nearest-neighbor staircase gradient spikes
+    t_prof = ndimage.map_coordinates(sim.target.astype(np.float64), coords, order=1, mode="nearest")
+    m_prof = ndimage.map_coordinates(sim.mask.astype(np.float64), coords, order=1, mode="nearest")
+    a_prof = ndimage.map_coordinates(sim.aerial_nom.astype(np.float64), coords, order=1, mode="nearest")
+    w_prof = ndimage.map_coordinates(sim.wafer_nom.astype(np.float64), coords, order=1, mode="nearest")
+    wmin_prof = ndimage.map_coordinates(sim.wafer_min.astype(np.float64), coords, order=1, mode="nearest")
+    wmax_prof = ndimage.map_coordinates(sim.wafer_max.astype(np.float64), coords, order=1, mode="nearest")
+
+    def _extract_spans(prof: np.ndarray, th: float = 0.5) -> List[tuple[float, float]]:
+        spans: List[tuple[float, float]] = []
+        in_seg = bool(prof[0] >= th)
+        seg_start = float(s_vals[0]) if in_seg else 0.0
+        for i in range(n_pts - 1):
+            y0, y1 = float(prof[i]), float(prof[i + 1])
+            s0, s1 = float(s_vals[i]), float(s_vals[i + 1])
+            a_in = y0 >= th
+            b_in = y1 >= th
+            if a_in and not b_in:
+                denom = y0 - y1
+                frac = (y0 - th) / denom if abs(denom) > 1e-12 else 0.5
+                spans.append((seg_start, s0 + float(np.clip(frac, 0.0, 1.0)) * (s1 - s0)))
+                in_seg = False
+            elif not a_in and b_in:
+                denom = y1 - y0
+                frac = (th - y0) / denom if abs(denom) > 1e-12 else 0.5
+                seg_start = s0 + float(np.clip(frac, 0.0, 1.0)) * (s1 - s0)
+                in_seg = True
+        if in_seg:
+            spans.append((seg_start, float(s_vals[-1])))
+        return spans
+
+    t_spans = _extract_spans(t_prof, 0.5)
+    m_spans = _extract_spans(m_prof, 0.5)
+    w_spans = _extract_spans(w_prof, 0.5)
+    wmin_spans = _extract_spans(wmin_prof, 0.5)
+    wmax_spans = _extract_spans(wmax_prof, 0.5)
+
+    target_cd = round(min(length_nm, sum(b - a for a, b in t_spans)), 1)
+    mask_cd = round(min(length_nm, sum(b - a for a, b in m_spans)), 1)
+    wafer_cd = round(min(length_nm, sum(b - a for a, b in w_spans)), 1)
+    wafer_min_cd = round(min(length_nm, sum(b - a for a, b in wmin_spans)), 1)
+    wafer_max_cd = round(min(length_nm, sum(b - a for a, b in wmax_spans)), 1)
     cd_err = round(wafer_cd - target_cd, 1)
     cd_swing = round(abs(wafer_max_cd - wafer_min_cd), 1)
 
-    # Estimate Normalized Image Log-Slope (NILS = CD * |d(ln I)/ds| at threshold edge)
-    dI_ds = np.abs(np.gradient(a_prof, ds))
-    near_th = np.where((a_prof >= 0.18) & (a_prof <= 0.45))[0]
-    if len(near_th) > 0 and target_cd > 10.0:
-        peak_slope = float(np.max(dI_ds[near_th] / np.maximum(a_prof[near_th], 0.05)))
-        nils = round(min(12.0, target_cd * peak_slope), 2)
+    # Single-feature CD (so crossing multiple rails doesn't multiply NILS by rail count)
+    interior_t = [b - a for a, b in t_spans if a > 1e-6 and b < length_nm - 1e-6 and (b - a) > 1.0]
+    if interior_t:
+        feature_cd = float(np.mean(interior_t))
+    elif t_spans:
+        feature_cd = float(np.mean([b - a for a, b in t_spans]))
+    else:
+        feature_cd = wafer_cd
+
+    # Exact Normalized Image Log-Slope: NILS = feature_CD * |dI/ds| / I_th directly at interpolated I == eff_th crossings
+    cross_slopes: List[float] = []
+    for i in range(n_pts - 1):
+        v0 = float(a_prof[i]) - eff_th
+        v1 = float(a_prof[i + 1]) - eff_th
+        if (v0 <= 0.0 <= v1 or v1 <= 0.0 <= v0) and abs(v1 - v0) > 1e-12:
+            cross_slopes.append(abs(v1 - v0) / ds)
+
+    if cross_slopes and feature_cd > 10.0:
+        mean_slope = float(np.mean(cross_slopes))
+        nils = round(min(20.0, feature_cd * mean_slope / max(eff_th, 1e-6)), 2)
     else:
         nils = 0.0
 
@@ -1670,11 +1724,11 @@ def api_metrology_cutline(req: CutlineRequest) -> Dict[str, Any]:
         "cd_error_nm": cd_err,
         "cd_pv_swing_nm": cd_swing,
         "nils_est": nils,
-        "threshold": 0.30,
-        "s_nm": [round(i * ds, 1) for i in range(n_pts)],
+        "threshold": round(eff_th, 4),
+        "s_nm": [round(float(v), 1) for v in s_vals],
         "aerial_profile": [round(float(v), 4) for v in a_prof],
-        "target_profile": [int(v > 0.5) for v in t_prof],
-        "wafer_profile": [int(v > 0.5) for v in w_prof],
+        "target_profile": [int(v >= 0.5) for v in t_prof],
+        "wafer_profile": [int(v >= 0.5) for v in w_prof],
     }
 
 
@@ -1817,14 +1871,15 @@ def _apply_daemon_opc_rects(lay_dict: Dict[str, Any], rec: Dict[str, Any]) -> Li
         for idx, c in enumerate(lay_dict.get("outer_corners", [])):
             x, y, sx, sy = float(c[0]), float(c[1]), float(c[2]), float(c[3])
             out.append(RectFeature(
-                name=f"s{idx}", cx=x + sx * (s_off + 0.15 * s_sz), cy=y + sy * (s_off + 0.15 * s_sz),
+                name=f"s{idx}", cx=x + sx * (bias + s_off + 0.15 * s_sz), cy=y + sy * (bias + s_off + 0.15 * s_sz),
                 width=s_sz, height=s_sz, polarity=1, role="serif",
             ))
     if mb_sz >= 10.0:
+        eff_mb_off = min(mb_off + 0.1 * mb_sz, 0.45 * mb_sz)
         for idx, c in enumerate(lay_dict.get("inner_corners", [])):
             x, y, sx, sy = float(c[0]), float(c[1]), float(c[2]), float(c[3])
             out.append(RectFeature(
-                name=f"b{idx}", cx=x - sx * (mb_off + 0.1 * mb_sz), cy=y - sy * (mb_off + 0.1 * mb_sz),
+                name=f"b{idx}", cx=x + sx * (bias - eff_mb_off), cy=y + sy * (bias - eff_mb_off),
                 width=mb_sz, height=mb_sz, polarity=-1, role="mousebite",
             ))
     return out

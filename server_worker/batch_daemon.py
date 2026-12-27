@@ -51,17 +51,18 @@ def _apply_simple_opc(layout: Dict[str, Any], rec: Dict[str, float]) -> List[Dic
             x, y, sx, sy = float(c[0]), float(c[1]), float(c[2]), float(c[3])
             out.append({
                 "name": f"s{idx}",
-                "cx": x + sx * (s_off + 0.15 * s_sz),
-                "cy": y + sy * (s_off + 0.15 * s_sz),
+                "cx": x + sx * (bias + s_off + 0.15 * s_sz),
+                "cy": y + sy * (bias + s_off + 0.15 * s_sz),
                 "width": s_sz, "height": s_sz, "polarity": 1, "role": "serif",
             })
     if mb_sz >= 10.0:
+        eff_mb_off = min(mb_off + 0.1 * mb_sz, 0.45 * mb_sz)
         for idx, c in enumerate(layout.get("inner_corners", [])):
             x, y, sx, sy = float(c[0]), float(c[1]), float(c[2]), float(c[3])
             out.append({
                 "name": f"b{idx}",
-                "cx": x - sx * (mb_off + 0.1 * mb_sz),
-                "cy": y - sy * (mb_off + 0.1 * mb_sz),
+                "cx": x + sx * (bias - eff_mb_off),
+                "cy": y + sy * (bias - eff_mb_off),
                 "width": mb_sz, "height": mb_sz, "polarity": -1, "role": "mousebite",
             })
     return out
@@ -75,10 +76,29 @@ def _recommend_mask_optics(layout: Dict[str, Any], base_optics: Dict[str, Any]) 
         return dict(base_optics)
 
     min_cd = min(min(float(r["width"]), float(r["height"])) for r in rects)
-    vert_len = sum(float(r["height"]) for r in rects if float(r["height"]) > float(r["width"]) * 1.35)
-    horiz_len = sum(float(r["width"]) for r in rects if float(r["width"]) > float(r["height"]) * 1.35)
     square_cnt = sum(1 for r in rects if 0.72 <= (float(r["width"]) / max(float(r["height"]), 1.0)) <= 1.38)
     n_feats = len(rects)
+
+    # Pure-stdlib 64x64 unified edge-gradient orientation (immune to horizontal-strip polygon slicing!)
+    g_n = 64
+    half = win / 2.0
+    grid = [[0] * g_n for _ in range(g_n)]
+    for r in rects:
+        rx0 = float(r["cx"]) - float(r["width"]) / 2.0
+        rx1 = float(r["cx"]) + float(r["width"]) / 2.0
+        ry0 = float(r["cy"]) - float(r["height"]) / 2.0
+        ry1 = float(r["cy"]) + float(r["height"]) / 2.0
+        c0 = max(0, min(g_n - 1, int(((rx0 + half) / win) * g_n)))
+        c1 = max(0, min(g_n, int(((rx1 + half) / win) * g_n) + 1))
+        r0 = max(0, min(g_n - 1, int(((half - ry1) / win) * g_n)))
+        r1 = max(0, min(g_n, int(((half - ry0) / win) * g_n) + 1))
+        for rr in range(r0, r1):
+            row = grid[rr]
+            for cc in range(c0, c1):
+                row[cc] = 1
+    ve = sum(abs(grid[rr][cc] - grid[rr][cc - 1]) for rr in range(g_n) for cc in range(1, g_n))
+    he = sum(abs(grid[rr][cc] - grid[rr - 1][cc]) for rr in range(1, g_n) for cc in range(g_n))
+    vh_ratio = ve / max(float(he), 1e-6)
 
     min_gap = win
     lim = min(n_feats, 40)
@@ -109,15 +129,15 @@ def _recommend_mask_optics(layout: Dict[str, Any], base_optics: Dict[str, Any]) 
 
     if square_cnt == n_feats and n_feats >= 2:
         stype, si, so, pol, ang = "quasar", 0.55, 0.88, "azimuthal", 40.0
-    elif vert_len > 2.4 * max(horiz_len, 1.0) and n_feats >= 2:
+    elif n_feats == 1:
+        stype, si, so, pol, ang = "annular", 0.48, 0.82, "unpolarized", 45.0
+    elif vh_ratio > 2.8:
         stype, si, so, pol, ang = "dipole_x", 0.52, 0.88, "te", 48.0
-    elif horiz_len > 2.4 * max(vert_len, 1.0) and n_feats >= 2:
+    elif vh_ratio < (1.0 / 2.8):
         stype, si, so, pol, ang = "dipole_y", 0.52, 0.88, "te", 48.0
-    elif vert_len > 0 and horiz_len > 0:
+    else:
         stype = "quasar" if lam <= 193.0 else "quadrupole"
         si, so, pol, ang = (0.58, 0.90, "azimuthal" if imm > 1.0 else "te", 40.0)
-    else:
-        stype, si, so, pol, ang = "annular", 0.48, 0.82, "unpolarized", 45.0
 
     out = dict(base_optics)
     out.update({
@@ -140,53 +160,163 @@ def _recommend_mask_optics(layout: Dict[str, Any], base_optics: Dict[str, Any]) 
     return out
 
 
-def _sample_target_boundary(rects: List[Dict[str, Any]], max_pts: int = 160) -> Tuple[List[Tuple[float, float]], float]:
-    """Sample boundary points along target rectangle perimeters (skipping internal overlapped edges) + total area."""
+def _merge_intervals(ivs: List[Tuple[float, float]], tol: float = 1e-6) -> List[Tuple[float, float]]:
+    if not ivs:
+        return []
+    ivs_sorted = sorted(ivs)
+    merged: List[Tuple[float, float]] = [ivs_sorted[0]]
+    for a, b in ivs_sorted[1:]:
+        if b <= a + tol:
+            continue
+        la, lb = merged[-1]
+        if a <= lb + tol:
+            if b > lb:
+                merged[-1] = (la, b)
+        else:
+            merged.append((a, b))
+    return [(a, b) for a, b in merged if b > a + tol]
+
+
+def _xor_intervals(
+    a: List[Tuple[float, float]],
+    b: List[Tuple[float, float]],
+    tol: float = 1e-6,
+) -> List[Tuple[float, float]]:
+    """Exact symmetric difference of two sorted merged interval lists (cancels touching/overlapped seams)."""
+    if not a and not b:
+        return []
+    raw_pts = sorted({p for iv in a for p in iv} | {p for iv in b for p in iv})
+    pts: List[float] = []
+    for p in raw_pts:
+        if not pts or (p - pts[-1]) > tol:
+            pts.append(p)
+    out: List[Tuple[float, float]] = []
+    ia = 0
+    ib = 0
+    na, nb = len(a), len(b)
+    for k in range(len(pts) - 1):
+        p0, p1 = pts[k], pts[k + 1]
+        if (p1 - p0) <= tol:
+            continue
+        mid = 0.5 * (p0 + p1)
+        while ia < na and a[ia][1] < mid - tol:
+            ia += 1
+        while ib < nb and b[ib][1] < mid - tol:
+            ib += 1
+        in_a = (ia < na and a[ia][0] - tol <= mid <= a[ia][1] + tol)
+        in_b = (ib < nb and b[ib][0] - tol <= mid <= b[ib][1] + tol)
+        if in_a != in_b:
+            if out and abs(p0 - out[-1][1]) <= tol:
+                out[-1] = (out[-1][0], p1)
+            else:
+                out.append((p0, p1))
+    return out
+
+
+def _extract_target_union_boundary(
+    rects: List[Dict[str, Any]],
+) -> Tuple[List[Tuple[float, float, float]], List[Tuple[float, float, float]], float]:
+    """Extract exact seam-free union boundary segments and exact union area of positive rects (pure stdlib).
+
+    Returns:
+      h_segs: list of (y, x0, x1) exact exterior horizontal boundary segments
+      v_segs: list of (x, y0, y1) exact exterior vertical boundary segments
+      union_area: exact area of the union of positive rectangles (no overlap double-counting)
+    """
     pos_rects = [r for r in rects if int(r.get("polarity", 1)) > 0]
     if not pos_rects:
-        return [], 0.0
-    bounds = []
-    tot_perim = 0.0
-    tot_area = 0.0
+        return [], [], 0.0
+
+    bounds: List[Tuple[float, float, float, float]] = []
+    raw_xs: List[float] = []
+    raw_ys: List[float] = []
     for r in pos_rects:
-        hw, hh = float(r["width"]) / 2.0, float(r["height"]) / 2.0
+        w = float(r["width"])
+        h = float(r["height"])
+        if w <= 1e-6 or h <= 1e-6:
+            continue
         cx, cy = float(r["cx"]), float(r["cy"])
-        bounds.append((cx - hw, cy - hh, cx + hw, cy + hh))
-        tot_perim += 2.0 * (float(r["width"]) + float(r["height"]))
-        tot_area += float(r["width"]) * float(r["height"])
+        x0, x1 = cx - w * 0.5, cx + w * 0.5
+        y0, y1 = cy - h * 0.5, cy + h * 0.5
+        bounds.append((x0, y0, x1, y1))
+        raw_xs.extend((x0, x1))
+        raw_ys.extend((y0, y1))
+    if not bounds:
+        return [], [], 0.0
 
-    step = max(25.0, tot_perim / max(max_pts, 40))
+    tol = 1e-6
+    xs: List[float] = []
+    for v in sorted(raw_xs):
+        if not xs or (v - xs[-1]) > tol:
+            xs.append(v)
+    ys: List[float] = []
+    for v in sorted(raw_ys):
+        if not ys or (v - ys[-1]) > tol:
+            ys.append(v)
 
-    def _inside_other(px: float, py: float, skip_i: int) -> bool:
-        for bi, (x0, y0, x1, y1) in enumerate(bounds):
-            if bi == skip_i:
-                continue
-            if (x0 + 1.0) < px < (x1 - 1.0) and (y0 + 1.0) < py < (y1 - 1.0):
-                return True
-        return False
+    # Sweep y-slabs -> exact union area + exact seam-free horizontal exterior segments
+    y_slabs: List[List[Tuple[float, float]]] = []
+    union_area = 0.0
+    for i in range(len(ys) - 1):
+        dy = ys[i + 1] - ys[i]
+        y_mid = 0.5 * (ys[i] + ys[i + 1])
+        ivs = _merge_intervals([(x0, x1) for (x0, y0, x1, y1) in bounds if y0 <= y_mid <= y1], tol=tol)
+        y_slabs.append(ivs)
+        union_area += dy * sum(b - a for a, b in ivs)
+
+    h_segs: List[Tuple[float, float, float]] = []
+    n_ys = len(y_slabs)
+    for k, yv in enumerate(ys):
+        below = y_slabs[k - 1] if k > 0 else []
+        above = y_slabs[k] if k < n_ys else []
+        for xa, xb in _xor_intervals(below, above, tol=tol):
+            h_segs.append((yv, xa, xb))
+
+    # Sweep x-slabs -> exact seam-free vertical exterior segments
+    x_slabs: List[List[Tuple[float, float]]] = []
+    for i in range(len(xs) - 1):
+        x_mid = 0.5 * (xs[i] + xs[i + 1])
+        ivs = _merge_intervals([(y0, y1) for (x0, y0, x1, y1) in bounds if x0 <= x_mid <= x1], tol=tol)
+        x_slabs.append(ivs)
+
+    v_segs: List[Tuple[float, float, float]] = []
+    n_xs = len(x_slabs)
+    for k, xv in enumerate(xs):
+        left = x_slabs[k - 1] if k > 0 else []
+        right = x_slabs[k] if k < n_xs else []
+        for ya, yb in _xor_intervals(left, right, tol=tol):
+            v_segs.append((xv, ya, yb))
+
+    return h_segs, v_segs, union_area
+
+
+def _sample_target_boundary(rects: List[Dict[str, Any]], max_pts: int = 160) -> Tuple[List[Tuple[float, float]], float]:
+    """Sample boundary points along the exact seam-free union perimeter of target rectangles + exact union area."""
+    h_segs, v_segs, union_area = _extract_target_union_boundary(rects)
+    if not h_segs and not v_segs:
+        return [], 0.0
+
+    tot_perim = sum(xb - xa for _, xa, xb in h_segs) + sum(yb - ya for _, ya, yb in v_segs)
+    step = max(20.0, tot_perim / max(max_pts, 40))
 
     pts: List[Tuple[float, float]] = []
-    for ri, (x0, y0, x1, y1) in enumerate(bounds):
-        nx = max(2, int(round((x1 - x0) / step)))
-        ny = max(2, int(round((y1 - y0) / step)))
-        for k in range(nx):
-            t = (k + 0.5) / nx
-            px = x0 + t * (x1 - x0)
-            if not _inside_other(px, y0, ri):
-                pts.append((px, y0))
-            if not _inside_other(px, y1, ri):
-                pts.append((px, y1))
-        for k in range(ny):
-            t = (k + 0.5) / ny
-            py = y0 + t * (y1 - y0)
-            if not _inside_other(x0, py, ri):
-                pts.append((x0, py))
-            if not _inside_other(x1, py, ri):
-                pts.append((x1, py))
+    for yv, xa, xb in h_segs:
+        seg_len = xb - xa
+        n_s = max(1, int(round(seg_len / step)))
+        for k in range(n_s):
+            t = (k + 0.5) / n_s
+            pts.append((xa + t * seg_len, yv))
+    for xv, ya, yb in v_segs:
+        seg_len = yb - ya
+        n_s = max(1, int(round(seg_len / step)))
+        for k in range(n_s):
+            t = (k + 0.5) / n_s
+            pts.append((xv, ya + t * seg_len))
+
     if len(pts) > max_pts * 2:
         stride = max(1, len(pts) // (max_pts * 2))
         pts = pts[::stride]
-    return pts, max(tot_area, 1.0)
+    return pts, max(union_area, 1.0)
 
 
 def _poly_area(poly: List[List[float]]) -> float:
@@ -201,57 +331,125 @@ def _poly_area(poly: List[List[float]]) -> float:
     return 0.5 * abs(s)
 
 
+def _point_in_poly(px: float, py: float, poly: List[List[float]]) -> bool:
+    """Standard even-odd ray-casting point-in-polygon test (pure stdlib)."""
+    inside = False
+    n = len(poly)
+    j = n - 1
+    for i in range(n):
+        xi, yi = float(poly[i][0]), float(poly[i][1])
+        xj, yj = float(poly[j][0]), float(poly[j][1])
+        if ((yi > py) != (yj > py)) and (px < (xj - xi) * (py - yi) / (yj - yi) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+
+def _pt_to_union_boundary_dist(
+    px: float,
+    py: float,
+    h_segs: List[Tuple[float, float, float]],
+    v_segs: List[Tuple[float, float, float]],
+) -> float:
+    """Exact Euclidean distance from (px, py) to the seam-free target union boundary."""
+    best_d2 = 1e18
+    for yv, xa, xb in h_segs:
+        dy = py - yv
+        dx = (xa - px) if px < xa else ((px - xb) if px > xb else 0.0)
+        d2 = dx * dx + dy * dy
+        if d2 < best_d2:
+            best_d2 = d2
+    for xv, ya, yb in v_segs:
+        dx = px - xv
+        dy = (ya - py) if py < ya else ((py - yb) if py > yb else 0.0)
+        d2 = dx * dx + dy * dy
+        if d2 < best_d2:
+            best_d2 = d2
+    return math.sqrt(best_d2)
+
+
 def _score_contours_symmetric(layout: Dict[str, Any], contours: List[List[List[float]]]) -> float:
-    """Symmetric bidirectional contour EPE + area-coverage score (pure stdlib, immune to wire-vanishing reward hacking).
+    """Symmetric bidirectional contour EPE + exact net area-coverage score (pure stdlib).
 
     Combines:
-      1. Forward EPE (printed resist contours -> nearest target rect edge) [penalizes bridging/overprint]
-      2. Reverse EPE (target boundary points -> nearest printed contour vertex) [penalizes pinching/missing wires]
-      3. Area-coverage penalty (penalizes total printed resist area shrinking or bloating away from target area)
+      1. Forward EPE (printed resist contours -> exact seam-free target union boundary)
+      2. Reverse EPE (seam-free target boundary samples -> exact point-to-segment distance on full contours)
+      3. Net area-coverage guard (exact union target area vs parity-nested printed resist area, subtracting holes)
     """
     rects = [r for r in layout.get("rects", []) if int(r.get("polarity", 1)) > 0]
     if not rects:
         return 999.0
 
-    printed_pts: List[Tuple[float, float]] = []
-    printed_area = 0.0
-    for poly in (contours or []):
-        if len(poly) >= 3:
-            printed_area += _poly_area(poly)
-            stride = 1 if len(poly) <= 80 else max(1, len(poly) // 80)
-            for pt in poly[::stride]:
-                printed_pts.append((float(pt[0]), float(pt[1])))
-
-    if len(printed_pts) < 3:
+    h_segs, v_segs, tgt_area = _extract_target_union_boundary(rects)
+    if (not h_segs and not v_segs) or tgt_area <= 1e-6:
         return 999.0
 
-    # 1. Forward EPE: printed contour vertices -> nearest target rectangle boundary
-    fwd_errs: List[float] = []
-    for px, py in printed_pts:
-        best_d = 1e9
-        for r in rects:
-            hw, hh = float(r["width"]) / 2.0, float(r["height"]) / 2.0
-            x0, x1 = float(r["cx"]) - hw, float(r["cx"]) + hw
-            y0, y1 = float(r["cy"]) - hh, float(r["cy"]) + hh
-            if x0 <= px <= x1 and y0 <= py <= y1:
-                d = min(px - x0, x1 - px, py - y0, y1 - py)
-            else:
-                dx = max(x0 - px, 0.0, px - x1)
-                dy = max(y0 - py, 0.0, py - y1)
-                d = math.hypot(dx, dy)
-            if d < best_d:
-                best_d = d
-        fwd_errs.append(best_d)
+    # Collect valid contours, exact edge segments (un-downsampled), and sampled forward points
+    valid_polys: List[Tuple[List[List[float]], float]] = []
+    contour_segs: List[Tuple[float, float, float, float, float]] = []  # (x1, y1, dx, dy, inv_l2)
+    printed_pts: List[Tuple[float, float]] = []
 
-    # 2. Reverse EPE: sampled target edges -> nearest printed resist contour vertex
-    tgt_pts, tgt_area = _sample_target_boundary(rects, max_pts=140)
+    for poly in (contours or []):
+        n = len(poly)
+        if n < 3:
+            continue
+        area = _poly_area(poly)
+        if area <= 1e-6:
+            continue
+        valid_polys.append((poly, area))
+        pts_xy = [(float(pt[0]), float(pt[1])) for pt in poly]
+        for i in range(n):
+            x1, y1 = pts_xy[i]
+            x2, y2 = pts_xy[(i + 1) % n]
+            dx = x2 - x1
+            dy = y2 - y1
+            l2 = dx * dx + dy * dy
+            if l2 > 1e-9:
+                contour_segs.append((x1, y1, dx, dy, 1.0 / l2))
+        stride = 1 if n <= 120 else max(1, n // 120)
+        for i in range(0, n, stride):
+            x1, y1 = pts_xy[i]
+            printed_pts.append((x1, y1))
+            if stride == 1:
+                x2, y2 = pts_xy[(i + 1) % n]
+                seg_len = math.hypot(x2 - x1, y2 - y1)
+                if seg_len > 60.0:
+                    sub_n = min(16, max(2, int(round(seg_len / 50.0))))
+                    for k in range(1, sub_n):
+                        t = k / sub_n
+                        printed_pts.append((x1 + t * (x2 - x1), y1 + t * (y2 - y1)))
+
+    if len(printed_pts) < 3 or not contour_segs:
+        return 999.0
+
+    # Compute net printed resist area with point-in-polygon nesting parity (subtract odd-depth holes)
+    printed_area = 0.0
+    for i, (poly_i, area_i) in enumerate(valid_polys):
+        tx, ty = float(poly_i[0][0]), float(poly_i[0][1])
+        depth = 0
+        for j, (poly_j, area_j) in enumerate(valid_polys):
+            if i != j and area_j > area_i and _point_in_poly(tx, ty, poly_j):
+                depth += 1
+        printed_area += (-area_i if (depth % 2 == 1) else area_i)
+    printed_area = max(0.0, printed_area)
+
+    # 1. Forward EPE: printed contour samples -> exact seam-free target union boundary
+    fwd_errs = [_pt_to_union_boundary_dist(px, py, h_segs, v_segs) for px, py in printed_pts]
+
+    # 2. Reverse EPE: seam-free target boundary samples -> exact point-to-segment distance on full contours
+    tgt_pts, _ = _sample_target_boundary(rects, max_pts=140)
     rev_errs: List[float] = []
     for tx, ty in tgt_pts:
         best_d2 = 1e18
-        for px, py in printed_pts:
-            dx = tx - px
-            dy = ty - py
-            d2 = dx * dx + dy * dy
+        for x1, y1, dx, dy, inv_l2 in contour_segs:
+            t = ((tx - x1) * dx + (ty - y1) * dy) * inv_l2
+            if t < 0.0:
+                t = 0.0
+            elif t > 1.0:
+                t = 1.0
+            rx = tx - (x1 + t * dx)
+            ry = ty - (y1 + t * dy)
+            d2 = rx * rx + ry * ry
             if d2 < best_d2:
                 best_d2 = d2
         rev_errs.append(math.sqrt(best_d2))

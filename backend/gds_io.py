@@ -174,6 +174,8 @@ def parse_gds_bytes(
     available_layers = sorted(polys_by_layer.keys())
     chosen_layer = target_layer if (target_layer in polys_by_layer) else available_layers[0]
     polys = polys_by_layer[chosen_layer]
+    # AutoLitho exports negative-polarity cutouts (mousebites) on Layer 2 alongside Layer 0 chrome
+    cutout_polys = polys_by_layer.get(2, []) if (chosen_layer == 0 and 2 in polys_by_layer) else []
 
     # Compute bounding box in nm and center at (0, 0)
     all_x = [pt[0] for poly in polys for pt in poly]
@@ -194,8 +196,12 @@ def parse_gds_bytes(
         [((x - cx0) * coord_scale, (y - cy0) * coord_scale) for x, y in poly]
         for poly in polys
     ]
+    centered_cutouts = [
+        [((x - cx0) * coord_scale, (y - cy0) * coord_scale) for x, y in poly]
+        for poly in cutout_polys
+    ]
 
-    # Rasterize polygons accurately onto grid, then extract clean RectFeatures
+    # Rasterize polygons accurately onto grid (carving Layer-2 cutouts as clear glass), then extract clean RectFeatures
     half = window_nm / 2.0
     px_scale = grid_size / window_nm
     img = Image.new("L", (grid_size, grid_size), 0)
@@ -204,32 +210,46 @@ def parse_gds_bytes(
         px_pts = [((x + half) * px_scale, (half - y) * px_scale) for x, y in poly]
         if len(px_pts) >= 3:
             draw.polygon(px_pts, fill=1, outline=1)
+    for poly in centered_cutouts:
+        px_pts = [((x + half) * px_scale, (half - y) * px_scale) for x, y in poly]
+        if len(px_pts) >= 3:
+            draw.polygon(px_pts, fill=0, outline=0)
 
     target_bin = np.array(img, dtype=np.float32)
 
     # Preserve exact axis-aligned rectangles directly when GDS shapes are clean rectangles!
     direct_rects: List[RectFeature] = []
     all_axis_rects = True
-    for idx, poly in enumerate(centered_polys):
+
+    def _try_append_axis_rect(poly: List[Tuple[float, float]], name_str: str, polarity: int, role: str) -> bool:
         uniq = list(dict.fromkeys([(round(x, 2), round(y, 2)) for x, y in poly]))
         if len(uniq) == 4:
             xs = sorted({p[0] for p in uniq})
             ys = sorted({p[1] for p in uniq})
             if len(xs) == 2 and len(ys) == 2 and (xs[1] - xs[0]) > 2.0 and (ys[1] - ys[0]) > 2.0:
                 direct_rects.append(RectFeature(
-                    name=f"gdsR{idx}",
+                    name=name_str,
                     cx=round((xs[0] + xs[1]) / 2.0, 2),
                     cy=round((ys[0] + ys[1]) / 2.0, 2),
                     width=round(xs[1] - xs[0], 2),
                     height=round(ys[1] - ys[0], 2),
-                    polarity=1,
-                    role="main",
+                    polarity=polarity,
+                    role=role,
                 ))
-                continue
-        all_axis_rects = False
-        break
+                return True
+        return False
 
-    rects = direct_rects if (all_axis_rects and 0 < len(direct_rects) <= 120) else rects_from_binary_mask(target_bin, window_nm, max_rects=120)
+    for idx, poly in enumerate(centered_polys):
+        if not _try_append_axis_rect(poly, f"gdsR{idx}", 1, "main"):
+            all_axis_rects = False
+            break
+    if all_axis_rects and centered_cutouts:
+        for idx, poly in enumerate(centered_cutouts):
+            if not _try_append_axis_rect(poly, f"gdsCut{idx}", -1, "mousebite"):
+                all_axis_rects = False
+                break
+
+    rects = direct_rects if (all_axis_rects and 0 < len(direct_rects) <= 400) else rects_from_binary_mask(target_bin, window_nm, max_rects=200)
     outer_c, inner_c, line_ends, sraf_slots = detect_opc_anchors(target_bin, window_nm)
 
     layout_id = f"custom_gds_{int(time.time())}"
@@ -237,7 +257,7 @@ def parse_gds_bytes(
         id=layout_id,
         name=name,
         category=f"Imported GDSII (Layer {chosen_layer})",
-        description=f"Imported from GDSII cell '{cells_found[0] if cells_found else 'TOP'}' ({len(polys)} polygons on layer {chosen_layer}, window {window_nm:.0f} nm).",
+        description=f"Imported from GDSII cell '{cells_found[0] if cells_found else 'TOP'}' ({len(polys)} polygons on layer {chosen_layer}" + (f" + {len(cutout_polys)} cutouts on layer 2" if cutout_polys else "") + f", window {window_nm:.0f} nm).",
         window_nm=window_nm,
         wavelength_nm=wavelength_nm,
         na=na,
@@ -257,6 +277,7 @@ def parse_gds_bytes(
         "available_layers": available_layers,
         "chosen_layer": chosen_layer,
         "raw_polygon_count": len(polys),
+        "cutout_count": len(cutout_polys),
         "rect_count": len(rects),
         "window_nm": window_nm,
         "detected_outer_corners": len(outer_c),

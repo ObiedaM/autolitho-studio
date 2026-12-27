@@ -99,22 +99,29 @@ def evaluate_lithography(
     l2_pixels = float(np.sum(diff * diff))
     l2_pct = 100.0 * l2_pixels / target_area_px
 
-    # 2. PVBand (Process Variability Band across focus/dose corners)
-    pv_band = np.abs(w_max - w_min)
+    # 2. PVBand (Process Variability Band across all 3 focus/dose corners: nominal, min, max)
+    w_hi = np.maximum(np.maximum(w_nom, w_min), w_max)
+    w_lo = np.minimum(np.minimum(w_nom, w_min), w_max)
+    pv_band = w_hi - w_lo
     pvband_pixels = float(np.sum(pv_band))
     pvband_area_nm2 = pvband_pixels * (px_nm ** 2)
     pvband_pct = 100.0 * pvband_pixels / target_area_px
 
     # 3. Signed Distance & Edge Placement Error (EPE) at every target edge pixel
-    # Distance to wafer printed boundary (exact Euclidean distance transform)
+    # Exact boundary-to-boundary Euclidean signed distance (0.0 nm when wafer == target)
     w_bw = w_nom >= 0.5
-    if w_bw.any() and (~w_bw).any():
-        dist_outside = ndimage.distance_transform_edt(~w_bw) * px_nm
-        dist_inside = ndimage.distance_transform_edt(w_bw) * px_nm
-        # Signed distance: positive if target boundary is INSIDE printed wafer (overprint), negative if OUTSIDE (underprint)
-        signed_dist = dist_inside - dist_outside
-    else:
+    if not w_bw.any():
+        # Completely blank wafer (total underprint / vanishing pattern)
         signed_dist = np.full_like(t_bin, -window_nm * 0.25)
+    elif w_bw.all():
+        # Completely solid full-chrome wafer (total overprint / total bridging)
+        signed_dist = np.full_like(t_bin, window_nm * 0.25)
+    else:
+        w_edge = _extract_boundary_mask(w_nom)
+        d_edge = ndimage.distance_transform_edt(~w_edge) * px_nm
+        # Positive if target boundary is strictly INSIDE printed wafer (overprint),
+        # 0.0 on the printed boundary itself, negative if OUTSIDE (underprint)
+        signed_dist = np.where(w_edge, 0.0, np.where(w_bw, d_edge, -d_edge))
 
     t_edge = _extract_boundary_mask(t_bin)
     edge_coords = np.argwhere(t_edge)

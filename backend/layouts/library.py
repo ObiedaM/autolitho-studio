@@ -530,10 +530,15 @@ def recommend_exposure_for_layout(spec: LayoutSpec) -> Dict[str, Any]:
         }
 
     min_cd = min(min(r.width, r.height) for r in main_rects)
-    vert_len = sum(r.height for r in main_rects if r.height > r.width * 1.35)
-    horiz_len = sum(r.width for r in main_rects if r.width > r.height * 1.35)
     square_cnt = sum(1 for r in main_rects if 0.72 <= (r.width / max(r.height, 1.0)) <= 1.38)
     n_feats = len(main_rects)
+
+    # Measure TRUE vertical vs. horizontal silicon wall length on the unified rasterized mask
+    # (immune to .glp / .gds polygon-to-horizontal-strip slicing artifacts!)
+    target_grid = rasterize_rects(spec.rects, spec.window_nm, grid_size=128)
+    vert_edges = float(np.sum(np.abs(np.diff(target_grid, axis=1))))
+    horiz_edges = float(np.sum(np.abs(np.diff(target_grid, axis=0))))
+    vh_ratio = vert_edges / max(horiz_edges, 1e-6)
 
     # Estimate minimum inter-feature edge-to-edge gap for dense pitch detection
     min_gap = spec.window_nm
@@ -563,28 +568,28 @@ def recommend_exposure_for_layout(spec: LayoutSpec) -> Dict[str, Any]:
         lam, na, imm, defoc = 405.0, 0.45, 1.00, 220.0
         node = "405 nm i-Line / FIRM"
 
-    # 2. Choose Optimal Illumination Pupil Shape from Geometry Orientation
+    # 2. Choose Optimal Illumination Pupil Shape from True Unified Edge Orientation (V/H wall ratio)
     if square_cnt == n_feats and n_feats >= 2:
         stype, si, so, pol, ang = "quasar", 0.55, 0.88, "azimuthal", 40.0
-        orient = "2D contact/via array"
+        orient = f"2D contact/via array (V/H={vh_ratio:.2f})"
         why_shape = "Quasar 45° 4-arc illumination sharpens 2D square contact pillars symmetrically."
-    elif vert_len > 2.4 * max(horiz_len, 1.0) and n_feats >= 2:
+    elif n_feats == 1:
+        stype, si, so, pol, ang = "annular", 0.48, 0.82, "unpolarized", 45.0
+        orient = f"isolated feature (V/H={vh_ratio:.2f})"
+        why_shape = "Annular ring illumination improves corner fidelity and depth-of-focus over conventional disk."
+    elif vh_ratio > 2.8:
         stype, si, so, pol, ang = "dipole_x", 0.52, 0.88, "te", 48.0
-        orient = "vertical-dominant lines"
+        orient = f"1D vertical grating (V/H={vh_ratio:.2f})"
         why_shape = "Dipole-X concentrates light perpendicular to vertical bars for maximum edge contrast."
-    elif horiz_len > 2.4 * max(vert_len, 1.0) and n_feats >= 2:
+    elif vh_ratio < (1.0 / 2.8):
         stype, si, so, pol, ang = "dipole_y", 0.52, 0.88, "te", 48.0
-        orient = "horizontal-dominant lines"
+        orient = f"1D horizontal grating (V/H={vh_ratio:.2f})"
         why_shape = "Dipole-Y concentrates light perpendicular to horizontal bars for maximum edge contrast."
-    elif vert_len > 0 and horiz_len > 0:
+    else:
         stype = "quasar" if lam <= 193.0 else "quadrupole"
         si, so, pol, ang = (0.58, 0.90, "azimuthal" if imm > 1.0 else "te", 40.0)
-        orient = "Manhattan X+Y interconnect"
-        why_shape = f"{stype.title()} 4-pole illumination resolves both horizontal and vertical bends simultaneously."
-    else:
-        stype, si, so, pol, ang = "annular", 0.48, 0.82, "unpolarized", 45.0
-        orient = "isolated feature"
-        why_shape = "Annular ring illumination improves corner fidelity and depth-of-focus over conventional disk."
+        orient = f"2D Manhattan X+Y layout (V/H={vh_ratio:.2f})"
+        why_shape = f"{stype.title()} 4-pole illumination resolves both horizontal and vertical walls without cross-axis bridging."
 
     rayleigh_nm = round(0.5 * lam / na, 1)
     reason = (

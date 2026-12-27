@@ -156,13 +156,18 @@ class LocalOpticalEngine:
         cutoff = na / wavelength_nm  # cycles / nm
         n_imm = max(1.0, float(immersion_index or 1.0))
 
-        # Subtle vector-optics contrast scaling for high-NA polarization modes (TE / Azimuthal vs TM)
+        # Passive high-NA vector-optics polarization filter:
+        # Strictly preserves DC (fx=0, fy=0) == 1.0 (exact clear-field energy conservation I_clear == 1.0,
+        # passive |H| <= 1.0) while attenuating high-angle AC diffraction orders for unpolarized/TM modes.
         pol = (polarization or "unpolarized").lower()
-        pol_damp = 1.0
-        if pol == "tm" and na > 0.7:
-            pol_damp = max(0.78, 1.0 - 0.18 * (na / n_imm) ** 2)
-        elif pol in ("te", "azimuthal") and na > 0.7:
-            pol_damp = 1.03
+        eff_lam = wavelength_nm / n_imm
+        pol_filter: Optional[np.ndarray] = None
+        if na > 0.7 and pol in ("unpolarized", "tm"):
+            sin2_f = np.minimum(1.0, (eff_lam ** 2) * (fx ** 2 + fy ** 2))
+            if pol == "tm":
+                pol_filter = np.clip(1.0 - 0.38 * sin2_f, 0.55, 1.0).astype(np.float32)
+            else:
+                pol_filter = np.clip(1.0 - 0.14 * sin2_f, 0.78, 1.0).astype(np.float32)
 
         src_pts = self._sample_illumination_source(
             source_type, sigma_outer, sigma_inner, pole_angle_deg, source_rotation_deg
@@ -176,13 +181,12 @@ class LocalOpticalEngine:
             rho2 = (fx + sx) ** 2 + (fy + sy) ** 2
             aperture = (rho2 <= (cutoff ** 2)).astype(np.complex64)
             if abs(defocus_nm) > 1e-6:
-                eff_lam = wavelength_nm / n_imm
                 phase = np.exp(1j * math.pi * eff_lam * defocus_nm * rho2).astype(np.complex64)
                 pupil = aperture * phase
             else:
                 pupil = aperture
-            if pol_damp != 1.0:
-                pupil = pupil * np.float32(pol_damp)
+            if pol_filter is not None:
+                pupil = pupil * pol_filter
             pupils.append(pupil)
             weights.append(w)
 
@@ -371,6 +375,9 @@ class LocalOpticalEngine:
         )
 
         # Smoothness / MRC curvature regularization (Dirichlet energy ||grad m||^2)
+        dx_m = np.roll(sig_m, -1, axis=1) - sig_m
+        dy_m = np.roll(sig_m, -1, axis=0) - sig_m
+        loss_curv = float(np.mean(dx_m ** 2 + dy_m ** 2))
         lap = (
             np.roll(sig_m, 1, axis=0) + np.roll(sig_m, -1, axis=0)
             + np.roll(sig_m, 1, axis=1) + np.roll(sig_m, -1, axis=1)
@@ -379,4 +386,4 @@ class LocalOpticalEngine:
         grad_m -= (2.0 * curv_weight / n_pix) * lap
 
         grad_logit = (grad_m * dm_dlogit).astype(np.float32)
-        return loss_l2 + pv_weight * loss_pv, grad_logit, sig_m.astype(np.float32)
+        return loss_l2 + pv_weight * loss_pv + curv_weight * loss_curv, grad_logit, sig_m.astype(np.float32)

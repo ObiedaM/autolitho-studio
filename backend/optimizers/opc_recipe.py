@@ -104,7 +104,7 @@ def apply_opc_recipe(layout: LayoutSpec, recipe: OPCRecipe) -> List[RectFeature]
 
     # 3. Line-end hammerheads (compensate line-end pullback)
     if (recipe.hammerhead_ext_nm >= 8.0 or recipe.hammerhead_flare_nm >= 10.0) and layout.line_ends:
-        ext = max(recipe.hammerhead_ext_nm, 10.0)
+        ext = max(0.0, recipe.hammerhead_ext_nm)
         flare = recipe.hammerhead_flare_nm
         for idx, (ex, ey, direction, span_w) in enumerate(layout.line_ends):
             cap_w = span_w + 2.0 * (bias + flare)
@@ -159,13 +159,14 @@ def apply_opc_recipe(layout: LayoutSpec, recipe: OPCRecipe) -> List[RectFeature]
     # 5. Inner concave corner mousebites (polarity = -1 clear cutout -> prevents inner corner fill-in)
     if recipe.mousebite_size_nm >= 12.0 and layout.inner_corners:
         mb = recipe.mousebite_size_nm
-        moff = recipe.mousebite_offset_nm
+        # Clamp inward offset <= 0.45 * mb so mousebite always carves an open inner-corner notch (never an isolated chrome hole)
+        eff_moff = min(recipe.mousebite_offset_nm, 0.45 * mb)
         for idx, (ix, iy, sx, sy) in enumerate(layout.inner_corners):
-            # Cut into the chrome diagonally opposite the open quadrant (sx, sy)
+            # Track edge_bias_nm so the cutout stays anchored to the biased inner corner vertex (ix + sx*bias, iy + sy*bias)
             rects.append(RectFeature(
                 name=f"mbite{idx}",
-                cx=round(ix - sx * moff, 2),
-                cy=round(iy - sy * moff, 2),
+                cx=round(ix + sx * (bias - eff_moff), 2),
+                cy=round(iy + sy * (bias - eff_moff), 2),
                 width=round(mb, 2),
                 height=round(mb, 2),
                 polarity=-1,

@@ -81,6 +81,15 @@ def _bounds_arrays():
     return lo, hi
 
 
+def _scaled_mask_bounds(layout: LayoutSpec):
+    """Scale OPC parameter search bounds proportionally to layout minimum CD (supports 193i 45nm..405nm)."""
+    lo, hi = _bounds_arrays()
+    main_rects = [r for r in layout.rects if r.polarity > 0]
+    min_cd = min((min(r.width, r.height) for r in main_rects), default=400.0)
+    sc = max(0.22, min(1.0, min_cd / 400.0))
+    return lo * sc, hi * sc, sc
+
+
 def run_gwo_opc(
     layout: LayoutSpec,
     engine: EngineType,
@@ -99,7 +108,7 @@ def run_gwo_opc(
     """
     t0 = time.time()
     rng = np.random.default_rng(rng_seed)
-    lo, hi = _bounds_arrays()
+    lo, hi, sc = _scaled_mask_bounds(layout)
     dim = len(PARAM_NAMES)
 
     # Mask out irrelevant parameters for layouts without inner corners or line ends
@@ -117,26 +126,55 @@ def run_gwo_opc(
         active_mask[PARAM_NAMES.index("sraf_width_nm")] = 0.0
         active_mask[PARAM_NAMES.index("sraf_shift_nm")] = 0.0
 
-    # Initialize pack: wolf 0 = zero baseline, wolf 1 = seed/playbook prior, rest = informed exploration
+    # Initialize pack: wolf 0 = zero baseline, wolves 1..3 = CD-scaled physics priors/probes, rest = exploration
     wolves = np.zeros((pack_size, dim), dtype=np.float64)
     if seed_recipe is not None:
-        wolves[1] = seed_recipe.to_vector() * active_mask
+        wolves[1] = np.clip(seed_recipe.to_vector(), lo, hi) * active_mask
         start_rand = 2
     else:
-        # Physics-informed strong starter wolf
         starter = OPCRecipe(
-            edge_bias_nm=18.0,
-            serif_size_nm=150.0,
-            serif_offset_nm=30.0,
-            hammerhead_ext_nm=75.0,
-            hammerhead_flare_nm=35.0,
-            mousebite_size_nm=110.0,
-            mousebite_offset_nm=15.0,
+            edge_bias_nm=round(18.0 * sc, 2),
+            serif_size_nm=round(150.0 * sc, 2),
+            serif_offset_nm=round(30.0 * sc, 2),
+            hammerhead_ext_nm=round(75.0 * sc, 2),
+            hammerhead_flare_nm=round(35.0 * sc, 2),
+            mousebite_size_nm=round(110.0 * sc, 2),
+            mousebite_offset_nm=round(15.0 * sc, 2),
             sraf_width_nm=0.0,
             sraf_shift_nm=0.0,
         )
-        wolves[1] = starter.to_vector() * active_mask
+        wolves[1] = np.clip(starter.to_vector(), lo, hi) * active_mask
         start_rand = 2
+        if pack_size >= 3:
+            # Gentle 193i-safe bias + serif + mousebite probe (prevents bridging on tight clips)
+            gentle = OPCRecipe(
+                edge_bias_nm=round(10.0 * sc, 2),
+                serif_size_nm=round(115.0 * sc, 2),
+                serif_offset_nm=round(12.0 * sc, 2),
+                hammerhead_ext_nm=round(45.0 * sc, 2),
+                hammerhead_flare_nm=round(20.0 * sc, 2),
+                mousebite_size_nm=round(65.0 * sc, 2),
+                mousebite_offset_nm=0.0,
+                sraf_width_nm=0.0,
+                sraf_shift_nm=0.0,
+            )
+            wolves[2] = np.clip(gentle.to_vector(), lo, hi) * active_mask
+            start_rand = 3
+        if pack_size >= 4:
+            # Zero-bias serif + mousebite probe (strong when baseline CD is already close to target)
+            zero_bias_probe = OPCRecipe(
+                edge_bias_nm=0.0,
+                serif_size_nm=round(95.0 * sc, 2),
+                serif_offset_nm=round(10.0 * sc, 2),
+                hammerhead_ext_nm=round(35.0 * sc, 2),
+                hammerhead_flare_nm=round(15.0 * sc, 2),
+                mousebite_size_nm=round(65.0 * sc, 2),
+                mousebite_offset_nm=0.0,
+                sraf_width_nm=0.0,
+                sraf_shift_nm=0.0,
+            )
+            wolves[3] = np.clip(zero_bias_probe.to_vector(), lo, hi) * active_mask
+            start_rand = 4
 
     for i in range(start_rand, pack_size):
         if i == 2 and seed_recipe is not None:
@@ -144,7 +182,7 @@ def run_gwo_opc(
             noise = rng.normal(0.0, 0.14, size=dim) * (hi - lo)
             wolves[i] = np.clip((wolves[1] + noise) * active_mask, lo, hi)
         else:
-            wolves[i] = (lo + rng.uniform(0.0, 0.75, size=dim) * (hi - lo)) * active_mask
+            wolves[i] = (lo + rng.uniform(0.05, 0.75, size=dim) * (hi - lo)) * active_mask
 
     history: List[OptimizationStep] = []
     total_evals = 0
@@ -164,8 +202,12 @@ def run_gwo_opc(
     alpha_out = init_outs[int(order[0])]
     alpha_recipe = init_recipes[int(order[0])]
 
-    beta_pos = wolves[order[min(1, pack_size - 1)]].copy()
-    delta_pos = wolves[order[min(2, pack_size - 1)]].copy()
+    beta_idx = int(order[min(1, pack_size - 1)])
+    delta_idx = int(order[min(2, pack_size - 1)])
+    beta_pos = wolves[beta_idx].copy()
+    beta_score = float(fitness[beta_idx])
+    delta_pos = wolves[delta_idx].copy()
+    delta_score = float(fitness[delta_idx])
 
     step0 = OptimizationStep(
         step=0,
@@ -235,21 +277,23 @@ def run_gwo_opc(
         wave_best_out = cand_outs[best_idx]
         wave_best_rec = cand_recipes[best_idx]
 
-        # Update Alpha / Beta / Delta hierarchy strictly monotonically
+        # Update Alpha / Beta / Delta hierarchy strictly monotonically across waves
         improved = False
         sorted_idx = np.argsort(cand_scores)
         for idx_i in sorted_idx:
-            sc = float(cand_scores[idx_i])
-            if sc < alpha_score:
-                delta_pos = beta_pos.copy()
-                beta_pos = alpha_pos.copy()
-                alpha_pos = wolves[idx_i].copy()
-                alpha_score = sc
+            sc_val = float(cand_scores[idx_i])
+            if sc_val < alpha_score:
+                delta_score, delta_pos = beta_score, beta_pos.copy()
+                beta_score, beta_pos = alpha_score, alpha_pos.copy()
+                alpha_score, alpha_pos = sc_val, wolves[idx_i].copy()
                 alpha_out = cand_outs[int(idx_i)]
                 alpha_recipe = cand_recipes[int(idx_i)]
                 improved = True
-            elif sc < float(np.min(fitness)) + 15.0:
-                beta_pos = wolves[idx_i].copy()
+            elif sc_val < beta_score:
+                delta_score, delta_pos = beta_score, beta_pos.copy()
+                beta_score, beta_pos = sc_val, wolves[idx_i].copy()
+            elif sc_val < delta_score:
+                delta_score, delta_pos = sc_val, wolves[idx_i].copy()
 
         step_rec = OptimizationStep(
             step=len(history),
@@ -490,8 +534,9 @@ def run_gradient_ilt(
     target = rasterize_rects(layout.rects, layout.window_nm, local_engine.grid_size)
     baseline = local_engine.evaluate_rects(layout, layout.rects, weights=weights)
 
-    # Initialize continuous mask logits from target (+1.2 inside chrome, -1.2 outside)
-    logits = (target * 2.4 - 1.2).astype(np.float32)
+    # Initialize continuous mask logits from target (+0.8 inside chrome, -0.8 outside)
+    # Keeps initial sigmoid slope ~4x stronger than ±1.2 so small 193i contacts converge rapidly without saturation
+    logits = (target * 1.6 - 0.8).astype(np.float32)
     m_adam = np.zeros_like(logits)
     v_adam = np.zeros_like(logits)
     beta1, beta2, eps = 0.9, 0.999, 1e-8
@@ -510,14 +555,16 @@ def run_gradient_ilt(
     ]
     _emit_progress(on_progress, history[0], baseline)
 
-    eval_interval = max(1, steps // 8)
+    eval_interval = max(1, min(steps // 8, 8))
     total_evals = 1
+    stale_evals = 0
+    steep_horizon = max(1, min(steps, 60))
 
     for s in range(1, steps + 1):
         if cancel_event is not None and cancel_event.is_set():
             break
         # Gradually sharpen mask binarization (continuation schedule, OpenILT best practice)
-        steep = 3.5 + 4.5 * (s / steps)
+        steep = 3.5 + 4.5 * min(1.0, s / steep_horizon)
         _, grad, cont_mask = local_engine.compute_ilt_gradient(
             logits, target, layout,
             pv_weight=pv_weight,
@@ -535,10 +582,13 @@ def run_gradient_ilt(
             bin_mask = (cont_mask >= 0.5).astype(np.float32)
             out = local_engine.evaluate_mask_grid(layout, bin_mask, weights=weights)
             total_evals += 1
-            accepted = out.metrics.composite_score < best_out.metrics.composite_score
+            accepted = out.metrics.composite_score < best_out.metrics.composite_score - 1e-3
             if accepted:
                 best_out = out
                 best_mask = bin_mask.copy()
+                stale_evals = 0
+            else:
+                stale_evals += 1
             st = OptimizationStep(
                 step=len(history),
                 action=f"Gradient ILT Step {s}/{steps} (beta={steep:.1f})",
@@ -550,6 +600,21 @@ def run_gradient_ilt(
             history.append(st)
             _emit_progress(on_progress, st, best_out if accepted else out)
 
+            if best_out.metrics.passed_spec and stale_evals >= 1 and s >= min(24, max(6, steps // 3)):
+                console_bus.emit(
+                    "AGENT",
+                    f"Early-Stop (Gradient ILT): Spec passed & converged at step {s}/{steps} (score {best_out.metrics.composite_score:.2f}).",
+                    level="ok",
+                )
+                break
+            if steps > 40 and stale_evals >= 4 and s >= min(36, steps // 2):
+                console_bus.emit(
+                    "AGENT",
+                    f"Early-Stop (Gradient ILT): Converged at score {best_out.metrics.composite_score:.2f} after {stale_evals} plateau checks (saved {steps - s} steps).",
+                    level="ok",
+                )
+                break
+
     engine_used = local_engine.name
     # Optional rigorous Synopsys S-Litho Signoff verification of the synthesized ILT mask!
     if signoff_engine is not None:
@@ -557,19 +622,24 @@ def run_gradient_ilt(
             ilt_rects = rects_from_binary_mask(best_mask, layout.window_nm, threshold=0.5, max_rects=120)
             sl_base, sl_opt = signoff_engine.evaluate_batch(layout, [layout.rects, ilt_rects], weights=weights)
             baseline = sl_base
-            best_out = sl_opt
+            accepted_sl = sl_opt.metrics.composite_score <= sl_base.metrics.composite_score
+            best_out = sl_opt if accepted_sl else sl_base
             engine_used = f"{local_engine.name} -> {signoff_engine.name} Signoff"
             total_evals += 2
             st_signoff = OptimizationStep(
                 step=len(history),
                 action="Synopsys S-Litho Y-2026.06 Rigorous Signoff",
-                diagnosis=f"Verified {len(ilt_rects)} ILT rectangles in S-Litho (EPE={sl_opt.metrics.epe_mean_nm:.1f}nm)",
-                accepted=sl_opt.metrics.composite_score < sl_base.metrics.composite_score,
+                diagnosis=(
+                    f"Verified {len(ilt_rects)} ILT rectangles in S-Litho (EPE={sl_opt.metrics.epe_mean_nm:.1f}nm)"
+                    if accepted_sl
+                    else f"REVERTED to S-Litho baseline ({sl_opt.metrics.composite_score:.2f} > {sl_base.metrics.composite_score:.2f})"
+                ),
+                accepted=accepted_sl,
                 recipe={"mode": "gradient_ilt_slitho_signoff", "ilt_rects": len(ilt_rects), "pv_weight": pv_weight},
                 metrics=sl_opt.metrics.to_dict(),
             )
             history.append(st_signoff)
-            _emit_progress(on_progress, st_signoff, sl_opt)
+            _emit_progress(on_progress, st_signoff, best_out)
         except Exception as err:
             history.append(OptimizationStep(
                 step=len(history),
@@ -626,7 +696,7 @@ def run_smo_gwo(
 
     t0 = time.time()
     rng = np.random.default_rng(rng_seed)
-    mask_lo, mask_hi = _bounds_arrays()
+    mask_lo, mask_hi, sc = _scaled_mask_bounds(layout)
     # 4 source dims: [mode_idx (0..5), sigma_outer, sigma_inner, pole_angle_deg]
     src_lo = np.array([0.0, 0.45, 0.15, 25.0], dtype=np.float64)
     src_hi = np.array([float(len(SMO_SOURCE_MODES) - 1), 0.95, 0.78, 75.0], dtype=np.float64)
@@ -684,15 +754,23 @@ def run_smo_gwo(
     wolves[0, m_dim:] = [cur_mode_idx, layout.sigma_outer, layout.sigma_inner, layout.pole_angle_deg]
 
     starter = seed_recipe if seed_recipe is not None else OPCRecipe(
-        edge_bias_nm=15.0, serif_size_nm=145.0, serif_offset_nm=30.0,
-        hammerhead_ext_nm=70.0, hammerhead_flare_nm=35.0,
-        mousebite_size_nm=105.0, mousebite_offset_nm=15.0,
+        edge_bias_nm=round(15.0 * sc, 2), serif_size_nm=round(145.0 * sc, 2), serif_offset_nm=round(30.0 * sc, 2),
+        hammerhead_ext_nm=round(70.0 * sc, 2), hammerhead_flare_nm=round(35.0 * sc, 2),
+        mousebite_size_nm=round(105.0 * sc, 2), mousebite_offset_nm=round(15.0 * sc, 2),
     )
-    seed_modes = [1, 4, 5, 2, 3, 1]  # Annular, Quadrupole, Quasar, Dipole-X, Dipole-Y
+    gentle = OPCRecipe(
+        edge_bias_nm=round(10.0 * sc, 2), serif_size_nm=round(115.0 * sc, 2), serif_offset_nm=round(12.0 * sc, 2),
+        hammerhead_ext_nm=round(45.0 * sc, 2), hammerhead_flare_nm=round(20.0 * sc, 2),
+        mousebite_size_nm=round(65.0 * sc, 2), mousebite_offset_nm=0.0,
+    )
+    seed_modes = [1, 5, 4, 2, 3, 1]  # Annular, Quasar, Quadrupole, Dipole-X, Dipole-Y
     for i in range(1, pack_size):
         if i == 1:
-            wolves[i, :m_dim] = starter.to_vector() * active_mask[:m_dim]
+            wolves[i, :m_dim] = np.clip(starter.to_vector(), mask_lo, mask_hi) * active_mask[:m_dim]
             wolves[i, m_dim:] = [1.0, 0.84, 0.52, 45.0]  # Annular starter
+        elif i == 2 and seed_recipe is None:
+            wolves[i, :m_dim] = np.clip(gentle.to_vector(), mask_lo, mask_hi) * active_mask[:m_dim]
+            wolves[i, m_dim:] = [5.0, 0.88, 0.56, 40.0]  # Quasar + gentle 193i-safe OPC starter
         else:
             wolves[i, :m_dim] = (mask_lo + rng.uniform(0.05, 0.72, size=m_dim) * (mask_hi - mask_lo)) * active_mask[:m_dim]
             sm = float(seed_modes[(i - 1) % len(seed_modes)])
