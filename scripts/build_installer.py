@@ -158,7 +158,7 @@ class SetupWizard(tk.Tk):
         tk.Label(body, text="Installation Folder (user masks & projects stay safely isolated in AppData):", fg="#D4D4D8", bg="#09090B", font=("Segoe UI", 9)).pack(anchor="w")
         row = tk.Frame(body, bg="#09090B")
         row.pack(fill="x", pady=(6, 12))
-        tk.Entry(row, textvariable=self.install_dir_var, bg="#121216", fg="#F4F4F5", insertbackground="#E5A00D", relief="flat", font=("Consolas", 9.5)).pack(side="left", fill="x", expand=True, ipady=6, padx=(0, 8))
+        tk.Entry(row, textvariable=self.install_dir_var, bg="#121216", fg="#F4F4F5", insertbackground="#E5A00D", relief="flat", font=("Consolas", 10)).pack(side="left", fill="x", expand=True, ipady=6, padx=(0, 8))
         tk.Button(row, text="Browse…", command=self._browse, bg="#222228", fg="#F4F4F5", relief="flat", padx=12, pady=4, cursor="hand2").pack(side="right")
 
         for text, var in [
@@ -169,7 +169,7 @@ class SetupWizard(tk.Tk):
             tk.Checkbutton(
                 body, text=text, variable=var,
                 bg="#09090B", fg="#E4E4E7", selectcolor="#18181B",
-                activebackground="#09090B", activeforeground="#F4F4F5", font=("Segoe UI", 9.5),
+                activebackground="#09090B", activeforeground="#F4F4F5", font=("Segoe UI", 10),
             ).pack(anchor="w", pady=2)
 
         style = ttk.Style()
@@ -227,6 +227,15 @@ class SetupWizard(tk.Tk):
                     if idx % 20 == 0 or idx == total:
                         pct = 15.0 + 75.0 * (idx / total)
                         self._set_ui(pct, f"Extracting application files ({idx}/{total})…")
+
+            # Proactively strip Windows Mark-of-the-Web (Zone.Identifier) from extracted binaries/DLLs
+            # so .NET / pythonnet / WebView2 never fail with "Failed to resolve Python.Runtime.Loader.Initialize"
+            for fp in install_dir.rglob("*"):
+                if fp.is_file() and fp.suffix.lower() in (".dll", ".pyd", ".exe"):
+                    try:
+                        os.remove(f"{fp}:Zone.Identifier")
+                    except OSError:
+                        pass
 
             exe_path = install_dir / "AutoLithoStudio.exe"
             ico_dst = install_dir / "_internal" / "frontend" / "autolitho.ico"
