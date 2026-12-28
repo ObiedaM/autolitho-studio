@@ -79,7 +79,31 @@ def test_zone_identifier_unblocking_and_fallback() -> None:
     print(f"[PASS] 2. Windows Mark-of-the-Web :Zone.Identifier unblocked + fallback ready ({Path(browser).name})")
 
 
+def test_windowed_none_stdout_uvicorn_config() -> None:
+    """Reproduces PyInstaller --windowed mode where sys.stdout/sys.stderr are None."""
+    import desktop_app
+    import uvicorn
+
+    orig_out, orig_err = sys.stdout, sys.stderr
+    try:
+        sys.stdout = None  # type: ignore[assignment]
+        sys.stderr = None  # type: ignore[assignment]
+        cfg = uvicorn.Config(
+            desktop_app.fastapi_app,
+            host="127.0.0.1",
+            port=18089,
+            log_level="warning",
+            log_config=None,
+            access_log=False,
+        )
+        cfg.load()
+    finally:
+        sys.stdout, sys.stderr = orig_out, orig_err
+    print("[PASS] 3. Windowed (sys.stdout=None) uvicorn config loads with zero isatty() crash")
+
+
 if __name__ == "__main__":
     test_setup_wizard_gui_instantiation()
     test_zone_identifier_unblocking_and_fallback()
+    test_windowed_none_stdout_uvicorn_config()
     print("\nALL PACKAGING & WINDOWS DISTRIBUTION TESTS PASSED!")

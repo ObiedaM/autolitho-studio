@@ -27,6 +27,13 @@ import webbrowser
 from pathlib import Path
 from typing import Any, Optional, Tuple
 
+# PyInstaller --windowed sets sys.stdout / sys.stderr to None, which causes uvicorn's default
+# log formatter (sys.stdout.isatty()) to raise AttributeError and kill the local server thread!
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
 
 def _unblock_windows_dlls(base_dirs: Optional[list[Path]] = None) -> int:
     """Strip Windows Mark-of-the-Web (:Zone.Identifier NTFS ADS) from bundled DLL/PYD/EXE files.
@@ -185,16 +192,24 @@ def _find_free_port(preferred: int = 8088) -> int:
     return 8099
 
 
+_SERVER_ERROR: Optional[str] = None
+
+
 def _run_server(port: int) -> None:
-    config = uvicorn.Config(
-        fastapi_app,
-        host="127.0.0.1",
-        port=port,
-        log_level="warning",
-        access_log=False,
-    )
-    server = uvicorn.Server(config)
-    server.run()
+    global _SERVER_ERROR
+    try:
+        config = uvicorn.Config(
+            fastapi_app,
+            host="127.0.0.1",
+            port=port,
+            log_level="warning",
+            log_config=None,
+            access_log=False,
+        )
+        server = uvicorn.Server(config)
+        server.run()
+    except Exception as exc:
+        _SERVER_ERROR = f"{type(exc).__name__}: {exc}"
 
 
 def _wait_for_health(url: str, timeout: float = 12.0) -> bool:
@@ -296,7 +311,18 @@ def main() -> None:
     thread.start()
 
     base_url = f"http://127.0.0.1:{port}"
-    _wait_for_health(f"{base_url}/api/health", timeout=15.0)
+    if not _wait_for_health(f"{base_url}/api/health", timeout=20.0):
+        # Show clear diagnostic instead of an empty browser '127.0.0.1 refused to connect' screen
+        err_msg = _SERVER_ERROR or f"Local FastAPI engine did not respond on {base_url}/api/health within 20 s."
+        try:
+            import tkinter as tk
+            from tkinter import messagebox
+            r = tk.Tk(); r.withdraw()
+            messagebox.showerror("AutoLitho Studio Startup Error", err_msg)
+            r.destroy()
+        except Exception:
+            pass
+        return
 
     x, y, width, height, maximized = _load_window_geometry()
     webview_profile = DATA_DIR / "webview_profile"
