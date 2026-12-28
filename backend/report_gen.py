@@ -1,4 +1,4 @@
-"""Comprehensive Publication-Grade HTML/PDF Engineering Lab Report generator for AutoLitho Studio v6.3.
+"""Comprehensive Publication-Grade HTML/PDF Engineering Lab Report generator for AutoLitho Studio v6.5.0.
 
 Includes:
 - Executive KPI summary (Before vs. After Composite Score, EPE, L2, PVBand, Violations, Runtime)
@@ -180,6 +180,10 @@ def render_html_report(run_payload: Dict[str, Any]) -> str:
 
     def _e(val: Any) -> str:
         return html.escape(str(val))
+
+    def _safe_img_uri(uri: Any) -> str:
+        s = str(uri or "")
+        return html.escape(s, quote=True) if s.startswith("data:image/png;base64,") else ""
 
     def _fmt_param(k: str, v: Any) -> str:
         if k == "smo_source" and isinstance(v, dict):
@@ -390,7 +394,7 @@ def render_html_report(run_payload: Dict[str, Any]) -> str:
 <body>
   <header>
     <div>
-      <div class="mono small" style="color:var(--a);">AUTOLITHO STUDIO v6.4 · RESEARCH LITHOGRAPHY REPORT</div>
+      <div class="mono small" style="color:var(--a);">AUTOLITHO STUDIO v6.5.0 · RESEARCH LITHOGRAPHY REPORT</div>
       <h1>{_e(lay.get('name', 'Lithography Optimization'))}</h1>
       <div class="small mono">Engine: {_e(run_payload.get('engine_name'))} · Solver: {_e(run_payload.get('optimizer'))} · Window: {_e(lay.get('window_nm', 1600))} nm · Generated: {time.strftime('%Y-%m-%d %H:%M:%S')}</div>
       <div style="margin-top:6px;">{topo_badge}</div>
@@ -418,11 +422,11 @@ def render_html_report(run_payload: Dict[str, Any]) -> str:
   <section class="card">
     <h2>Before (No OPC) vs. After (Optimized) Silicon Inspection</h2>
     <div class="grid5">
-      <div class="fig"><img src="{op.get('target_png', bp.get('target_png', ''))}" /><span>01 · Target Circuit</span></div>
-      <div class="fig"><img src="{bp.get('wafer_png', '')}" /><span>02 · Before Wafer (No OPC)</span></div>
-      <div class="fig"><img src="{op.get('mask_png', '')}" /><span>03 · Optimized Mask (Amber=OPC)</span></div>
-      <div class="fig"><img src="{op.get('wafer_png', '')}" /><span>04 · After Wafer Resist</span></div>
-      <div class="fig"><img src="{op.get('error_png', '')}" /><span>05 · Error &amp; PVBand Map</span></div>
+      <div class="fig"><img src="{_safe_img_uri(op.get('target_png') or bp.get('target_png'))}" /><span>01 · Target Circuit</span></div>
+      <div class="fig"><img src="{_safe_img_uri(bp.get('wafer_png'))}" /><span>02 · Before Wafer (No OPC)</span></div>
+      <div class="fig"><img src="{_safe_img_uri(op.get('mask_png'))}" /><span>03 · Optimized Mask (Amber=OPC)</span></div>
+      <div class="fig"><img src="{_safe_img_uri(op.get('wafer_png'))}" /><span>04 · After Wafer Resist</span></div>
+      <div class="fig"><img src="{_safe_img_uri(op.get('error_png'))}" /><span>05 · Error &amp; PVBand Map</span></div>
     </div>
   </section>
 

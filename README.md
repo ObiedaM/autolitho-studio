@@ -1,204 +1,133 @@
-# AutoLitho Studio
+<p align="center">
+  <img src="docs/images/banner_logo.png" alt="AutoLitho Studio v6.5.0 — Open-Source Computational Lithography EDA Workbench" width="100%" />
+</p>
 
-**Open-Source Computational Lithography EDA Workbench — Automated OPC, Joint Source-Mask Optimization (SMO), Real CD Cutline Metrology, Synopsys S-Litho SSH Orchestration & Overnight Linux Batch Engine**
+<p align="center">
+  <a href="https://github.com/ObiedaM/autolitho-studio/releases/latest"><img src="https://img.shields.io/badge/release-v6.5.0-e5a00d?style=flat-square" alt="Release v6.5.0" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-22b26c?style=flat-square" alt="MIT License" /></a>
+  <a href="tests/verification_certificate.json"><img src="https://img.shields.io/badge/math_proofs-5%2F5_PASS-22b26c?style=flat-square" alt="5/5 Math Proofs PASS" /></a>
+  <a href="#verified-proof--benchmarks"><img src="https://img.shields.io/badge/solver_matrix-90%2F90_Runs_%C2%B7_0_Shorts%2FOpens-38bdf8?style=flat-square" alt="90/90 Runs · 0 Shorts/Opens" /></a>
+  <a href="https://github.com/ObiedaM/autolitho-studio/releases/latest/download/AutoLithoStudio_Setup_v6.5.0.exe"><img src="https://img.shields.io/badge/download-Windows_.exe_%26_Portable-e5a00d?style=flat-square" alt="Windows .exe & Portable" /></a>
+</p>
 
-[![Release](https://img.shields.io/badge/release-v6.4.0-e5a00d?style=flat-square)](https://github.com/ObiedaM/autolitho-studio/releases/latest)
-[![Download Windows Installer](https://img.shields.io/badge/download-Windows%20Installer%20(.exe)-e5a00d?style=flat-square)](https://github.com/ObiedaM/autolitho-studio/releases/latest/download/AutoLithoStudio_Setup_v6.4.0.exe)
-[![License](https://img.shields.io/badge/license-MIT-22b26c?style=flat-square)](LICENSE)
-![Python](https://img.shields.io/badge/python-3.10%2B-38bdf8?style=flat-square)
-![Platform](https://img.shields.io/badge/platform-Windows%20Desktop%20%7C%20Linux%20SSH-27272a?style=flat-square)
-![EDA](https://img.shields.io/badge/EDA-Synopsys%20S--Litho%20%7C%20OpenILT%20%7C%20ICCAD%202013-18181b?style=flat-square)
-
-> **Built by [Obieda Hassouneh (@ObiedaM)](https://github.com/ObiedaM)** to replace slow, manual X11 GUI lithography iterations with a modern, standalone desktop workstation usable both **offline on any laptop** and **live against multi-core Linux Synopsys S-Litho servers**.
-
-![AutoLitho Studio v6.2 Workbench — Joint SMO, Amber OPC & Live CD Cutline Metrology](docs/images/workbench_smo.png)
-
----
-
-## 1. The Problem & Why We Built AutoLitho Studio
-
-When manufacturing microchips, UV light (`405 nm`, `248 nm`, `193 nm` immersion) shines through a microscopic stencil (**Photomask**) onto silicon photoresist (**Wafer**). Because circuit features are near or below the diffraction limit, sharp 90° corners round off, line ends shrink (**pullback**), and adjacent wires merge (**bridging**).
-
-To prevent chip failure, computational lithography engineers pre-distort the **photomask** (Optical Proximity Correction **OPC** / Inverse Lithography **ILT**) and shape the scanner's **illumination pupil** (**Source-Mask Optimization, SMO**) until the simulated wafer print matches the original chip design.
-
-**What university labs struggle with today:**
-- Running commercial tools like **Synopsys Sentaurus Lithography (S-Litho)** manually over MobaXterm X11 forwarding is slow, laggy, and one-mask-at-a-time.
-- Comparing metaheuristic optimizers (e.g., **Mirjalili Grey Wolf Optimizer**), open-source PyTorch solvers (**`OpenOPC/OpenILT`**), and commercial **Synopsys S-Litho** requires custom glue code and fragile SSH workflows.
-- Students cannot easily queue 50–500 chip clips overnight on a shared campus Linux server without risking leaked floating licenses.
-
-**How AutoLitho Studio solves it:**
-Inspired by industry EDA platforms (**Synopsys S-Litho**, **GenISys LAB**, **ASML Brion Tachyon SMO**, **Siemens Calibre**), AutoLitho packages the entire closed-loop workflow into a **single standalone Windows application** (`AutoLithoStudio.exe` — zero Python or MobaXterm required for end users) with embedded Paramiko SSH, real Abbe-Hopkins offline physics, live Synopsys S-Litho orchestration, detached Linux overnight execution, and strict floating-license hygiene.
+<p align="center">
+  <a href="#why-autolitho-studio">Why AutoLitho</a> ·
+  <a href="#workbench-at-a-glance">Workbench</a> ·
+  <a href="#core-capabilities">Capabilities</a> ·
+  <a href="#verified-proof--benchmarks">Proof &amp; Benchmarks</a> ·
+  <a href="#architecture--cluster-license-safety">Architecture</a> ·
+  <a href="#quick-start-v650">Quick Start</a> ·
+  <a href="#honest-scope--references">Scope &amp; References</a>
+</p>
 
 ---
 
-## 2. System Architecture
+## Why AutoLitho Studio?
 
-```mermaid
-flowchart TB
-    subgraph Client["Standalone Desktop App (Windows .exe / Browser)"]
-        UI["4-Stage EDA Interface (Simple Default | Advanced Mode)<br/>Work · Overnight · Bench · Server"]
-        API["FastAPI Backend + WebSocket PTY + NDJSON Streaming"]
-        LOC["Local Abbe-Hopkins Wave-Optics Engine<br/>(Conventional / Annular / Dipole / Quadrupole / Quasar · ~20ms)"]
-        OPT["Optimizers: Agentic OPC · Mirjalili GWO · Joint 13D SMO<br/>Adaptive OPC · Adjoint Gradient ILT"]
-        BATCH["Overnight Batch Manager + Checkpointing + Morning Reports"]
-        DATA["Isolated User Data (%LOCALAPPDATA%/AutoLithoStudio)<br/>My Masks · Projects · Batches · Exports · Window State"]
-        UI <--> API
-        API <--> LOC
-        API <--> OPT
-        API <--> BATCH
-        API <--> DATA
-    end
-
-    subgraph Server["Campus 64-Core Linux Server (Embedded Paramiko SSH)"]
-        SL["slitho_worker.py -> Synopsys S-Litho Y-2026.06<br/>(--no-gui --adapt-omp <=8 · flock · sl.appTerminateAll)"]
-        OILT["openilt_runner.py -> GitHub OpenOPC/OpenILT<br/>(PyTorch CPU 32-Thread Hopkins Kernels)"]
-        DAEMON["batch_daemon.py (nohup Detached Overnight Runner)<br/>Close laptop -> Runs all night -> Checkpoints .GDS & CSV"]
-        X11["Optional Physical S-Litho Qt GUI Handoff (X11 .slo)"]
-    end
-
-    API -- "Paramiko SSH / SFTP / Live PTY" --> SL
-    API -- "Paramiko SSH" --> OILT
-    BATCH -- "nohup Detached Launch" --> DAEMON
-    API -- "ssh -Y (Optional)" --> X11
-```
+- **End Manual X11 Bottlenecks:** Replaces laggy, one-mask-at-a-time MobaXterm/X11 lithography loops with a fast standalone desktop workbench (`AutoLithoStudio.exe`, zero Electron bloat) that runs **100% offline** in `~50 ms/eval` and switches seamlessly to live **Synopsys S-Litho `Y-2026.06`** over embedded Paramiko SSH.
+- **Zero-Short Industrial Guardrails Built In:** Every built-in OPC/SMO solver is protected by a **4-Rule Industrial MRC Guard** (closed-form bias caps, gap-safe serif clipping, SRAF clearance, open-mouth mousebites) and **ICCAD-2013 LRC Homotopy** (`0` bridging shorts and `0` pinching opens across `90/90` controlled matrix runs).
+- **Mathematically Audited & Cluster-Safe:** Ships with a reproducible **5-suite proof harness** (`72/72` Parseval energy conservation, `10`-digit FFT-adjoint gradient `cos = 1.0`, `18/18` lossless GDSII round-trips) and a hardened detached `nohup` overnight daemon with strict floating-license hygiene.
 
 ---
 
-## 3. Core Features & Visual Showcase
+## Workbench at a Glance
 
-### 3.1 Clean Simple Mode + 4-Stage EDA Workbench
-- **Simple Mode (Default on Launch):** Fits cleanly on a single `1366×768` screen with zero sidebar clutter—**My Masks** separated cleanly from **Built-In Samples** so demo files never clash with your own `.gds` / `.png` layouts.
-- **Advanced Mode (1 Click):** Reveals 4 logical EDA stages (**`Work`**, **`Overnight`**, **`Bench`**, **`Server`**) with contextual sub-tabs.
-- **Remembered Centered Window:** Automatically fits your monitor work area (never crooked or off-screen) and remembers exact window placement between sessions.
-
-### 3.2 Per-Mask Smart Exposure (`Auto-Match`) & Live Illumination Pupil
-Every chip layout prefers a specific scanner wavelength, NA, and off-axis illumination source. Clicking **`Auto-Match`** analyzes minimum feature CD, inter-feature gap, and X/Y orientation via the Rayleigh criterion ($R \approx 0.5\lambda/\text{NA}$) to select the optimal scanner (**405 nm i-Line**, **248 nm KrF**, **193 nm ArF Dry**, or **193i Water Immersion `n=1.44, NA=1.35`**) and illumination pupil (**Conventional**, **Annular**, **Dipole-X**, **Dipole-Y**, **Quadrupole**, **Quasar**) with a live pupil preview.
-
-![Per-Mask Auto-Match Exposure rescuing ICCAD 2013 M1_test1 from 92.6% blob to 5.0% L2 error](docs/images/smart_exposure.png)
-
-### 3.3 Joint Source-Mask Optimization (`SMO · Mirjalili GWO`) & Live Manual OPC Sliders
-- **13D Joint SMO:** Co-optimizes 4 illumination source parameters (`source_type`, $\sigma_{out}$, $\sigma_{in}$, pole angle) AND 9 photomask OPC knobs (`edge_bias`, `serif_size/offset`, `hammerhead_ext/flare`, `mousebite_size/offset`, `sraf_width/shift`) simultaneously via **Mirjalili's Grey Wolf Optimizer**.
-- **Live Real-Time Manual Sliders:** Click **`Amber = OPC ✎`** on Panel 02 to drag any of the 9 color-coded sliders (**Amber** = added Serifs, Hammerheads & SRAFs; **Red** = clear Mousebite cutouts; **Gray** = Edge Bias) and watch both photomask and printed wafer respond in `130 ms`.
-
-![Live Real-Time Manual OPC Sliders controlling Amber Serifs, SRAFs and Red Mousebites](docs/images/manual_opc_sliders.png)
-
-### 3.4 Real Semiconductor CD Cutline Metrology & Exact Part Dimensions
-- **Drag across any bar or gate** on any silicon panel to slice the simulated light intensity and resist grids—returning **Target CD**, **Mask CD**, **Wafer CD**, **`ΔCD` (nm)**, **Focus/Dose CD Swing**, **NILS (Normalized Image Log-Slope)**, and a live **1D Aerial Intensity cross-section curve**.
-- Click **`Dimensions`** for an instant tabular readout of every target piece and added OPC feature (`Width × Height`, center `(x, y)`, role, and area in `µm²`).
-
-### 3.5 Overnight Autonomous Batch Queue (Local OR Detached Linux Server!)
-- Drop **10–500 `.gds`, `.glp`, `.png`, or `.bmp` masks** at once (or click **`+10 ICCAD`** for all 10 bundled **ICCAD 2013 Metal-1** benchmarks), toggle **`Auto-Match Exposure per mask`**, set a **Max Time Budget (hours)**, and run locally OR **Detached on Campus Linux Server (`nohup`)** so you can close your laptop and wake up to:
-  - **Detailed Morning HTML Report** (Executive KPIs, SVG Before/After EPE Bar Chart, quantitative table, and per-mask 4-panel visual inspection cards with winning OPC/SMO recipes),
-  - **Morning CSV** (Excel / SPIE paper ready), and
-  - **All Optimized `.GDS` Masks (`.ZIP`)**.
-
-![Overnight Autonomous Batch Queue with 4-Stage EDA Sidebar](docs/images/overnight_batch.png)
-
-### 3.6 Physics Calibration Benchmark & Unforgeable Campus Server Proof
-- **Side-by-Side Compare & Calibration (`Bench`):** Compare **Synopsys S-Litho** vs. **GitHub `OpenOPC/OpenILT`** on the same layout, or benchmark **Local Abbe-Hopkins vs. Synopsys S-Litho** (`~4.2 nm` mean EPE agreement at **`77×` local speedup**!).
-- **Glass-Box Wire Proof, Full Interactive Campus Shell & Physical X11 GUI (`Server`):** Inspect outbound SSH JSON, live remote Linux PID, `SL_App_Get_Version`, checked-out `SL_ELITE` / `SL_ELITE_DP` license keys, saved `.slo` path, and raw floating-point wafer contours—or launch the **real physical Synopsys S-Litho Qt GUI** over X11 in 1 click.
-
-![Local Optical vs Synopsys S-Litho Calibration Benchmark](docs/images/benchmark_calibration.png)
+<p align="center">
+  <img src="docs/images/hero_workbench.png" alt="AutoLitho Studio v6.5.0 Live Workbench — ICCAD2013 M1_test8 Curvilinear Gradient ILT (193i NA 1.35 Quasar)" width="100%" />
+</p>
 
 ---
 
-## 4. Verified Engineering Results
+## Core Capabilities
 
-| Benchmark Experiment | Physics Engine | Measured Result | Runtime |
-| --- | --- | --- | --- |
-| **193i Metal-1 Logic Clip · Detached Daemon** | Live Synopsys S-Litho `Y-2026.06` (`193i NA 1.35 Dipole-X`) | SymEPE `182.2 → 88.3 nm` (`−51.6%`) · Hydrated L2 `28.6% → 21.7%` (zero wire pinching / symmetric guard) | `29.4 s` |
-| **T-Junction · Joint SMO (13D)** | Live Synopsys S-Litho `Y-2026.06` | Score `167.4 → 61.6` (`−63.2%`) · Mean EPE `127.4 → 41.4 nm` (`−67.5%`) · Violations `268 → 58` (`Quasar σ 0.29/0.73`) | `143.7 s` |
-| **ICCAD 2013 `M1_test5` · 193i Quasar** | Live Synopsys S-Litho `Y-2026.06` (`n=1.44, NA 1.35`) | Score `38.9` · Mean EPE `28.4 nm` · L2 `8.44%` · PVBand `5.2%` (vs. OpenILT `41.5 nm` EPE / `19.6%` L2) | `56.3 s` |
-| **H-Gate · Agentic OPC** | Live Campus Synopsys S-Litho `Y-2026.06` | Score `122.9 → 72.3` (`−41.2%`) · Mean EPE `92.1 → 44.5 nm` (`−51.7%`) · L2 `30.1% → 14.9%` | `18.6 s` |
-| **Isolated Bar · Mirjalili GWO** | Live Campus Synopsys S-Litho `Y-2026.06` | Score `79.7 → 51.1` (`−35.9%`) · L2 `12.8% → 6.3%` (`192.6 nm` serifs vs. Synopsys `183.5 nm` ref) | `22.8 s` |
-| **Dense 3-Line · Joint SMO (13D)** | Local Abbe-Hopkins (Mirjalili GWO) | Score `147.9 → 65.2` (`−55.9%`) · Mean EPE `90.5 → 37.6 nm` (discovered `Quasar` `σ 0.41/0.95`) | `1.8 s` |
-| **ICCAD 2013 `M1_test1` Auto-Match** | `405nm/0.40` → `193i NA 1.35 Dipole-Y` | Score `297.9 → 37.5` · L2 **`92.6%` (melted blob) → `5.0%` (resolved wires)** | `0.03 s` |
-| **H-Gate Direct Compare** | Campus S-Litho + Server 32T `OpenILT` | S-Litho EPE `92.1 → 44.1 nm` (`19.9 s`) vs. Server OpenILT EPE `54.2 → 44.8 nm` (`3.4 s`) | `23.3 s` |
-| **Engine Calibration (`H-Gate`)** | Local Abbe-Hopkins vs. Synopsys S-Litho | Mean EPE `92.0 nm` vs. `92.1 nm` (`Δ 0.1 nm`) across 4 layouts (`Δ 4.2 nm` avg, `77×` faster) | `< 0.1 s` |
+| Subsystem | What It Does | Proven Spec (`v6.5.0`) |
+| --- | --- | --- |
+| **Local Abbe–Hopkins Engine** | Partially coherent `128×128` CPU FFT imaging (`13.5 nm` EUV–`436 nm`, `193i` `n=1.44` / `NA 1.35`, 6 OAI pupils, 3-corner PVBand) + 2D edge-gradient `Auto-Match`. | `~50 ms/eval` · `3.6 nm` avg EPE match vs. `193i` S-Litho · `18/18` Auto-Match parity |
+| **5 Built-In Solvers** | **Agentic OPC**, **13D Joint SMO (Mirjalili GWO)**, **9D GWO**, **Adaptive Hotspot OPC**, and **FFT-Adjoint Curvilinear ILT** + live `130 ms` manual OPC sliders. | **`90/90`** runs strictly improved (`−58.7%` SMO avg; `−50.5%` ILT avg) · **`0`** shorts/opens |
+| **Upstream `OpenILT` Signoff** | Runs unmodified PyTorch [`OpenOPC/OpenILT`](https://github.com/OpenOPC/OpenILT) (`32T` CPU) wrapped in `run_openilt_with_signoff()` monotonic cross-oracle verification. | Catches cross-model transfer degradation (`68.28 > 67.62` on `M1_test4`) and safely reverts |
+| **4-Rule Industrial MRC** | 8-touching BFS net grouping, closed-form axis+diagonal bias cap, inter-net serif clipping & parent attachment, SRAF width cap, bias-tracked open-mouth mousebites. | **`90/90`** adversarial stress checks · `0` spacing, min-width, or chrome-hole violations |
+| **ICCAD-2013 LRC Homotopy** | Zero-floor boundary SDF EPE (`0.00 nm` exact) + 8-connected nominal & process-window bridging, pinching, and stray-SRAF topology penalties. | Exact `0.00` floor · catches `100%` of injected shorts, line breaks, and stray SRAF prints |
+| **Overnight `nohup` Daemon** | Queue `10–500` `.gds`/`.glp`/`.png` clips (or `+10 ICCAD`) locally or detached on Linux; close laptop and wake up to `.GDS` ZIP, CSV, RAPL telemetry & Dark/Paper PDF. | Pure-stdlib union boundary + LRC/MRC + 25-wave early-stop + `max_hours` cutoff |
+| **GDSII I/O & CD Metrology** | Pure-Python binary GDSII Layer `0` chrome + Layer `2` negative cutouts, drag-across-gate CD/NILS cutline gauge, part dimensions table, and printable HTML Lab Reports. | **`18/18`** lossless GDSII round-trips (`≤ 1.00 nm` / 1 DBU) · `0.0000` NILS spread |
 
 ---
 
-## 5. Download & Install (For Everyone)
+## Verified Proof & Benchmarks
 
-### Option A — Windows 1-Click Installer *(Recommended — Zero Python Needed)*
-1. Download **[`AutoLithoStudio_Setup_v6.4.0.exe`](https://github.com/ObiedaM/autolitho-studio/releases/latest/download/AutoLithoStudio_Setup_v6.4.0.exe)** *(or browse all assets on the [Releases page](https://github.com/ObiedaM/autolitho-studio/releases/latest))*.
-2. Double-click to run the Setup Wizard:
-   - Installs cleanly per-user into `%LOCALAPPDATA%\Programs\AutoLithoStudio` *(no Admin/UAC prompt required)*,
-   - Keeps all your own masks, projects, settings, and overnight results isolated in `%LOCALAPPDATA%\AutoLithoStudio` so app upgrades never touch your files,
-   - Adds a **Desktop Shortcut**, **Start Menu entry**, and clean **Windows Apps Uninstaller**.
+<p align="center">
+  <img src="docs/images/proof_showcase.png" alt="Verified Visual Proof — M1_test4 MRC Guard, M1_test8 Agentic OPC, M1_test9 Adjoint Gradient ILT" width="100%" />
+</p>
 
-### Option B — Windows Portable ZIP *(No Installation)*
-1. Download **[`AutoLithoStudio_v6.4.0_Windows_Portable.zip`](https://github.com/ObiedaM/autolitho-studio/releases/latest/download/AutoLithoStudio_v6.4.0_Windows_Portable.zip)**.
-2. Extract anywhere and double-click **`AutoLithoStudio.exe`**.
+### Live Commercial Synopsys S-Litho `Y-2026.06` Highlights
 
-### Option C — Run From Source *(Windows / macOS / Linux)*
+| Benchmark Clip (Remote Cluster) | Optics / Solver | Verified S-Litho Result |
+| --- | --- | --- |
+| **`ICCAD 2013 M1_test6`** | `193i NA 1.35` Auto-Match `Quasar` → **Joint 13D SMO** | Score `94.4 → 77.3` (Auto-Match `−18.1%`, PVB `−33.9%`) → **`60.4`** · EPE **`14.3 → 6.9 nm`** (`−52.0%`) · Viols **`180 → 17`** (`−90.6%`) |
+| **`ICCAD 2013 M1_test4`** | `193i NA 1.35 Quasar` → **Joint 13D SMO** (`15` shots) | Score **`97.9 → 60.0`** (`−38.7%`) · EPE **`15.6 → 7.7 nm`** (`−50.5%`) · Viols **`94 → 15`** (`−84.0%`) · PVB `44.7% → 27.4%` |
+| **`193i Contact / Via Array`** | `193i NA 1.35` → **Mirjalili GWO (9D)** | Score **`160.0 → 80.4`** (`−49.8%`) · L2 **`79.7% → 23.4%`** |
+| **`T-Junction Interconnect`** | `405 nm` → **Joint 13D SMO** (`Quasar σ 0.29/0.73`) | Lowest absolute S-Litho score **`61.6`** · Mean EPE **`41.4 nm`** · `58` viols · `11.0%` PVB (`13` shots) |
+| **`H-Gate` & Calibration** | Local Abbe–Hopkins vs. Live S-Litho (`193i` & `405 nm`) | `193i` mean `|ΔEPE|` = **`3.6 nm`** (`M1_test4` `2.2 nm`, `M1_test6` `4.9 nm`, `~22×` faster) · `405 nm` mean **`4.2 nm`** (`H-Gate` `0.1 nm`, `80%` Wafer IoU) |
+
+### Automated 5-Suite Mathematical Proof Scorecard
+
+Regenerate [`tests/verification_certificate.json`](tests/verification_certificate.json) (`ALL_SUITES_PASSED` in `177.97 s`) locally at any time with `python tests/verify_all_proofs.py` — full equations and derivations are documented in [`docs/ALGORITHMS_AND_PHYSICS.md`](docs/ALGORITHMS_AND_PHYSICS.md).
+
+| Proof Suite | Status | Verified Certificate Metrics (`v6.5.0`) |
+| --- | :---: | --- |
+| **1 · Optical Physics & Adjoint** | **PASS** | `72/72` Parseval energy checks (`max_err = 5.96e-8`); `193i` polarization `TE = Azi (0.9058) > Unpol (0.8781) > TM (0.8505)`; Rayleigh cutoff `0.000` vs `1.131`; defocus symmetry `2.38e-7`; FFT-adjoint FD **`cos = 1.0000000000`** (`rel_err ≤ 7.97e-8`). |
+| **2 · Zero-Floor SDF & LRC** | **PASS** | Exact print `0.00`; ±1 px EPE `12.50 / 12.61 nm`; `M1_test4` 2-short injection `183.67` (`bridges=2`); break `pinch=1`; stray SRAF `1`; daemon exact `0.00` vs bridged `1401.57`. |
+| **3 · 4-Rule Industrial MRC** | **PASS** | **`90/90`** adversarial stress checks (`18` masks × `5` maxed recipes, `46` active interventions): **`0`** spacing, min-width, SRAF, or mousebite chrome-hole violations; closed-form bias exact to `1.14e-13 nm`. |
+| **4 · `18×5` Solver Matrix + OpenILT** | **PASS** | **`90/90`** runs strictly improved across all 8 built-ins + 10 ICCAD-2013 clips, **`0`** introduced bridges/pinches; `OpenILT` `M1_test4` mismatch safely reverted (`68.28 > 67.62`, `0` shorts). |
+| **5 · GDSII, Parity & QA** | **PASS** | **`18/18`** lossless GDSII round-trips (`≤ 1.00 nm` / 1 DBU, Layers `0` & `2`); **`18/18`** app-vs-daemon Auto-Match parity; `0` double-minus bugs; bilinear CD/NILS spread **`0.0000`**. |
+
+---
+
+## Architecture & Cluster License Safety
+
+<p align="center">
+  <img src="docs/images/architecture.png" alt="AutoLitho Studio v6.5.0 System Architecture — Local Workstation, Embedded Paramiko SSH, Linux Synopsys Cluster" width="100%" />
+</p>
+
+- **Zero Leaked Floating Licenses:** Headless cluster jobs enforce cross-user `flock`, hard-cap `--adapt-omp ≤ 8`, handle `SIGTERM`/`SIGHUP`, execute `sl.appTerminateAll()` inside `finally` blocks, and include a 1-click **Release Stray Licenses** watchdog.
+- **RAM-Only Secrets & Localhost Isolation:** SSH passwords and optional Gemini keys stay strictly in RAM (never written to disk), CORS and WebSocket PTY origins are restricted to `127.0.0.1`/`localhost`, and all remote SSH arguments are `shlex.quote`-hardened.
+- **Isolated User Storage & DPI-Safe Windowing:** App binaries install into `%LOCALAPPDATA%\Programs\AutoLithoStudio` while user masks, projects, and overnight batches live safely in `%LOCALAPPDATA%\AutoLithoStudio` across upgrades, with Win32 DPI-aware maximize persistence.
+- **Lean & Auditable:** Pure Python (FastAPI + NumPy + PyWebView) and zero-build vanilla HTML/CSS/JS — no Electron runtime bloat.
+
+---
+
+## Quick Start (`v6.5.0`)
+
+### 1. Windows 1-Click Installer *(Recommended — No Python Required)*
+Download and run **[`AutoLithoStudio_Setup_v6.5.0.exe`](https://github.com/ObiedaM/autolitho-studio/releases/latest/download/AutoLithoStudio_Setup_v6.5.0.exe)** *(per-user install, no Admin/UAC prompt needed, Desktop & Start Menu shortcuts + clean Windows Uninstaller)*.
+
+### 2. Windows Portable ZIP *(Zero Installation)*
+Download **[`AutoLithoStudio_v6.5.0_Windows_Portable.zip`](https://github.com/ObiedaM/autolitho-studio/releases/latest/download/AutoLithoStudio_v6.5.0_Windows_Portable.zip)**, extract anywhere, and double-click **`AutoLithoStudio.exe`**.
+
+### 3. Developer Python Install *(Windows / macOS / Linux)*
 ```bash
 git clone https://github.com/ObiedaM/autolitho-studio.git
 cd autolitho-studio
 python -m venv .venv
-# Windows: .venv\Scripts\activate  |  macOS/Linux: source .venv/bin/activate
+# Windows: .venv\Scripts\activate   |   macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
 
-# Launch native desktop window (Windows/macOS/Linux):
-python desktop_app.py
-
-# Or launch web server in your browser at http://127.0.0.1:8088:
-python run.py
+python desktop_app.py   # Native desktop window (or `python run.py` -> http://127.0.0.1:8088)
+python tests/verify_all_proofs.py   # Optional: run full 5-suite verification certificate
 ```
 
-### Connecting to Your University Synopsys S-Litho Server (Optional)
-AutoLitho works **100% offline** out of the box using its built-in Abbe-Hopkins optical engine. If your university has a Linux Synopsys S-Litho server:
-1. Click **`Advanced` → `Server`** in the app.
-2. Enter your server IP/hostname, Linux username, and password *(kept strictly in RAM, never written to disk)* or SSH private key path.
-3. Click **`Connect & Auto-Setup Server`** — AutoLitho deploys `~/autolitho/worker/slitho_worker.py` into your own home directory automatically and verifies hardware & licenses.
+> **Optional Synopsys S-Litho SSH Setup:** Open **`Advanced → Server`**, enter your Linux cluster host, username, and RAM-only password (or SSH key), and click **`Connect & Auto-Setup Server`** to deploy `~/autolitho/worker/slitho_worker.py` automatically.
 
 ---
 
-## 6. Security, License Safety & Architecture Principles
+## Honest Scope & References
 
-- **RAM-Only Secrets:** SSH passwords and optional Gemini API keys are never persisted to disk and clear immediately on exit (or via 1-click **Clear RAM Password**).
-- **Zero Leaked Floating Licenses:** Headless Synopsys runs hard-cap threads (`--adapt-omp <= 8`), serialize via Linux `flock`, always execute `sl.appTerminateAll()` inside `finally`, and include a 1-click **Release Stray Licenses** watchdog.
-- **Isolated User Storage:** Application binaries and user data live in separate directories so updates never overwrite or clash with user `.gds` files, projects, or overnight runs.
-- **Compact & Auditable:** Total source code is **`~3 MB`** (pure Python + vanilla HTML/CSS/JS—no heavy Node/Electron bloat).
+> **Physical & Architectural Scope:** The offline `LocalOpticalEngine` uses a 2D Kirchhoff thin-mask, a passive scalar high-NA polarization proxy (`TE == Azimuthal`), and paraxial Fresnel defocus for fast clip-level optimization; rigorous 3D Richards–Wolf vector optics, M3D mask shadowing, EUV stochastics, and Dill ABC / PEB resist chemistry are deferred to live **Synopsys S-Litho** signoff. All 10 core subsystems (5 built-in solvers, Abbe–Hopkins engine, 4-Rule MRC, LRC homotopy, GDSII I/O, detached daemon, proof harness) are written from scratch; only the optional 6th solver invokes unmodified upstream [`OpenOPC/OpenILT`](https://github.com/OpenOPC/OpenILT).
 
----
+1. **Hopkins, H. H. (1953).** *On the diffraction theory of optical images.* Proc. R. Soc. Lond. A 217(1130), 408–432 · [DOI: 10.1098/rspa.1953.0071](https://doi.org/10.1098/rspa.1953.0071)
+2. **Mack, C. A. (2007).** *Fundamental Principles of Optical Lithography.* John Wiley & Sons · [DOI: 10.1002/9780470723876](https://doi.org/10.1002/9780470723876)
+3. **Poonawala, A. & Milanfar, P. (2007).** *Mask design for optical microlithography—an inverse imaging problem.* IEEE TIP 16(3), 774–788 · [DOI: 10.1109/TIP.2006.891332](https://doi.org/10.1109/TIP.2006.891332)
+4. **Banerjee, S., Li, Z., & Nassif, S. R. (2013).** *ICCAD-2013 CAD contest in mask optimization and benchmark suite.* IEEE/ACM ICCAD, 271–274 · [DOI: 10.1109/ICCAD.2013.6691131](https://doi.org/10.1109/ICCAD.2013.6691131)
+5. **Mirjalili, S., Mirjalili, S. M., & Lewis, A. (2014).** *Grey Wolf Optimizer.* Adv. Eng. Softw. 69, 46–61 · [DOI: 10.1016/j.advengsoft.2013.12.007](https://doi.org/10.1016/j.advengsoft.2013.12.007)
+6. **Zheng, S., Yu, B., & Wong, M. D. F. (2023).** *OpenILT* (IEEE ASICON, [DOI: 10.1109/ASICON58565.2023.10396314](https://doi.org/10.1109/ASICON58565.2023.10396314)) & *LithoBench* (NeurIPS 2023, [DOI: 10.52202/075280-1315](https://doi.org/10.52202/075280-1315))
 
-## 7. Repository Structure
-
-```text
-autolitho-studio/
-├── desktop_app.py                 # Native PyWebView desktop shell (centered + remembers window bounds)
-├── run.py                         # Headless / browser server entrypoint (http://127.0.0.1:8088)
-├── requirements.txt               # Python dependencies
-├── backend/
-│   ├── app.py                     # FastAPI REST, NDJSON streaming & WebSocket SSH PTY server
-│   ├── batch_runner.py            # Overnight batch queue, disk checkpointing & Morning HTML/ZIP reports
-│   ├── gds_io.py / gds_writer.py  # Pure-Python binary GDSII, ICCAD .glp & bitmap mask I/O
-│   ├── metrics.py                 # EPE, L2, PVBand, MRC & physical hotspot diagnostics
-│   ├── ssh_manager.py             # Multi-user Paramiko SSH, SFTP & 1-click worker bootstrap
-│   ├── engines/                   # local_physics.py (Abbe-Hopkins OAI), slitho_ssh.py, openilt_bridge.py
-│   ├── optimizers/                # opc_recipe.py (9 physical knobs) & solvers.py (GWO, Joint 13D SMO, Gradient ILT)
-│   ├── agent/                     # Deterministic Physics Diagnostic Agent + optional Gemini 2.5 Flash + Playbook
-│   ├── layouts/library.py         # Benchmark geometry & Per-Mask Rayleigh Smart Exposure recommender
-│   └── benchmarks/ICCAD2013/      # Bundled ICCAD 2013 Metal-1 contest clips (M1_test1..10.glp)
-├── server_worker/
-│   ├── slitho_worker.py           # Headless Synopsys S-Litho batch & exposure worker
-│   ├── openilt_runner.py          # GitHub OpenOPC/OpenILT PyTorch runner bridge
-│   └── batch_daemon.py            # Detached Linux (nohup) overnight daemon
-├── frontend/                      # Cleanroom Obsidian & Safelight Amber UI (zero build step)
-├── docs/                          # ARCHITECTURE.md, GUIDE.md, ALGORITHMS_AND_PHYSICS.md & screenshots
-├── scripts/                       # build_exe.py, build_installer.py, make_icon.py
-├── tests/                         # End-to-end verification scripts
-└── LICENSE                        # MIT License
-```
-
----
-
-## 8. Credits & Academic References
-
-- **Author & Lead Developer:** **Obieda Hassouneh** ([@ObiedaM](https://github.com/ObiedaM))
-- **Academic & Open-Source Foundations:**
-  - **OpenOPC / OpenILT** ([OpenOPC/OpenILT](https://github.com/OpenOPC/OpenILT)) — PyTorch inverse lithography kernels & ICCAD 2013 Metal-1 contest benchmarks
-  - **LithoBench** ([shelljane/lithobench](https://github.com/shelljane/lithobench)) — Computational lithography benchmark suite
-  - **Seyedali Mirjalili et al.** (*Advances in Engineering Software*, 2014) — Grey Wolf Optimizer (GWO) formulation adapted for OPC & 13D Joint SMO
-  - **Synopsys Sentaurus Lithography (S-Litho)** — Industrial optical & resist simulation ground truth via official `slitho_python3` API
+**Built by [Obieda Hassouneh (@ObiedaM)](https://github.com/ObiedaM)** · Released under the **[MIT License](LICENSE)** · Full mathematical proofs in **[`docs/ALGORITHMS_AND_PHYSICS.md`](docs/ALGORITHMS_AND_PHYSICS.md)**.

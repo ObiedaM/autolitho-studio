@@ -108,6 +108,7 @@ def run_gwo_opc(
     startup cost is amortized across the entire pack.
     """
     t0 = time.time()
+    pack_size = max(3, int(pack_size))
     rng = np.random.default_rng(rng_seed)
     lo, hi, sc = _scaled_mask_bounds(layout)
     dim = len(PARAM_NAMES)
@@ -697,6 +698,7 @@ def run_smo_gwo(
     import copy
 
     t0 = time.time()
+    pack_size = max(3, int(pack_size))
     rng = np.random.default_rng(rng_seed)
     mask_lo, mask_hi, sc = _scaled_mask_bounds(layout)
     # 4 source dims: [mode_idx (0..5), sigma_outer, sigma_inner, pole_angle_deg]
@@ -848,18 +850,18 @@ def run_smo_gwo(
         total_evals += len(outs)
         improved = False
         for i, out in enumerate(outs):
-            sc = out.metrics.composite_score
-            if sc < alpha_score:
+            sc_val = out.metrics.composite_score
+            if sc_val < alpha_score:
                 delta_score, delta_pos = beta_score, beta_pos.copy()
                 beta_score, beta_pos = alpha_score, alpha_pos.copy()
-                alpha_score, alpha_pos = sc, next_wolves[i].copy()
+                alpha_score, alpha_pos = sc_val, next_wolves[i].copy()
                 best_out = out
                 improved = True
-            elif sc < beta_score:
+            elif sc_val < beta_score:
                 delta_score, delta_pos = beta_score, beta_pos.copy()
-                beta_score, beta_pos = sc, next_wolves[i].copy()
-            elif sc < delta_score:
-                delta_score, delta_pos = sc, next_wolves[i].copy()
+                beta_score, beta_pos = sc_val, next_wolves[i].copy()
+            elif sc_val < delta_score:
+                delta_score, delta_pos = sc_val, next_wolves[i].copy()
         wolves = next_wolves
 
         a_rec, a_src, _ = _decode_wolf(alpha_pos)

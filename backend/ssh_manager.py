@@ -92,11 +92,13 @@ class SSHConnectionManager:
         return self.get_public_config()
 
     def get_public_config(self) -> Dict[str, Any]:
-        d = self._profile.to_safe_dict()
-        d["has_password_in_memory"] = bool(self._password)
-        d["key_exists"] = bool(self._profile.key_path and Path(os.path.expanduser(self._profile.key_path)).exists())
-        d["host_fingerprint"] = self._host_fingerprint
-        d["status"] = self._last_status
+        with self._lock:
+            d = self._profile.to_safe_dict()
+            d["has_password_in_memory"] = bool(self._password)
+            kp = self._profile.key_path
+            d["host_fingerprint"] = self._host_fingerprint
+            d["status"] = dict(self._last_status)
+        d["key_exists"] = bool(kp and Path(os.path.expanduser(kp)).exists())
         return d
 
     def configure(
@@ -111,10 +113,16 @@ class SSHConnectionManager:
         omp_threads: int = 8,
         resolution_xy_nm: float = 40.0,
     ) -> Dict[str, Any]:
+        clean_host = host.strip()
+        clean_user = username.strip()
+        if clean_host and (clean_host.startswith("-") or any(c.isspace() for c in clean_host)):
+            raise ValueError("Invalid SSH host: must not start with '-' or contain whitespace.")
+        if clean_user and (clean_user.startswith("-") or any(c.isspace() for c in clean_user)):
+            raise ValueError("Invalid SSH username: must not start with '-' or contain whitespace.")
         with self._lock:
-            self._profile.host = host.strip()
+            self._profile.host = clean_host
             self._profile.port = max(1, min(int(port), 65535))
-            self._profile.username = username.strip()
+            self._profile.username = clean_user
             self._profile.auth_method = "password" if auth_method == "password" else "key"
             if key_path is not None and key_path.strip():
                 self._profile.key_path = key_path.strip()
@@ -129,32 +137,42 @@ class SSHConnectionManager:
         return self.get_public_config()
 
     def _open_client(self, timeout: float = 8.0) -> paramiko.SSHClient:
-        p = self._profile
-        if not p.host.strip() or not p.username.strip():
+        with self._lock:
+            host = self._profile.host.strip()
+            port = self._profile.port
+            username = self._profile.username.strip()
+            auth_method = self._profile.auth_method
+            key_path = self._profile.key_path
+            password = self._password
+        if not host or not username:
             raise RuntimeError("No SSH server configured yet — enter your Linux server host & username in the Server tab (Local Optical mode works offline).")
+        if host.startswith("-") or any(c.isspace() for c in host):
+            raise RuntimeError("Invalid SSH host configured.")
+        if username.startswith("-") or any(c.isspace() for c in username):
+            raise RuntimeError("Invalid SSH username configured.")
         client = paramiko.SSHClient()
         client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
         kwargs: Dict[str, Any] = {
-            "hostname": p.host,
-            "port": p.port,
-            "username": p.username,
+            "hostname": host,
+            "port": port,
+            "username": username,
             "timeout": timeout,
             "banner_timeout": timeout,
             "auth_timeout": timeout,
             "allow_agent": False,
             "look_for_keys": False,
         }
-        if p.auth_method == "password":
-            if not self._password:
+        if auth_method == "password":
+            if not password:
                 raise RuntimeError("Password auth selected, but no password has been entered in this session.")
-            kwargs["password"] = self._password
+            kwargs["password"] = password
         else:
-            kp = os.path.expanduser(p.key_path or DEFAULT_KEY_PATH)
+            kp = os.path.expanduser(key_path or DEFAULT_KEY_PATH)
             if not Path(kp).exists():
                 raise RuntimeError(f"SSH key file not found: {kp}")
             kwargs["key_filename"] = kp
-            if self._password:
-                kwargs["passphrase"] = self._password
+            if password:
+                kwargs["passphrase"] = password
 
         client.connect(**kwargs)
         # Capture cryptographic SHA256 server host key fingerprint for transparency/security
@@ -163,7 +181,8 @@ class SSHConnectionManager:
             rkey = transport.get_remote_server_key()
             if rkey is not None:
                 digest = base64.b64encode(hashlib.sha256(rkey.asbytes()).digest()).decode("ascii").rstrip("=")
-                self._host_fingerprint = f"{rkey.get_name()} SHA256:{digest}"
+                with self._lock:
+                    self._host_fingerprint = f"{rkey.get_name()} SHA256:{digest}"
         return client
 
     def exec_command(
@@ -183,8 +202,20 @@ class SSHConnectionManager:
                 stdin.write(stdin_data)
                 stdin.flush()
                 stdin.channel.shutdown_write()
+            # Drain stderr concurrently so large stderr never deadlocks Paramiko's channel window
+            err_chunks: List[str] = []
+
+            def _drain_err() -> None:
+                try:
+                    err_chunks.append(stderr.read().decode("utf-8", errors="replace"))
+                except Exception:
+                    pass
+
+            t_err = threading.Thread(target=_drain_err, daemon=True)
+            t_err.start()
             out = stdout.read().decode("utf-8", errors="replace")
-            err = stderr.read().decode("utf-8", errors="replace")
+            t_err.join(timeout=max(5.0, min(30.0, timeout)))
+            err = "".join(err_chunks)
             rc = stdout.channel.recv_exit_status()
             return rc, out, err
         finally:
@@ -199,11 +230,19 @@ class SSHConnectionManager:
         console_bus.emit("SSH", f"Bootstrapping {self._profile.username}@{self._profile.host}:{self._profile.port} ...")
         client = self._open_client(timeout=timeout)
         try:
-            _, stdout, stderr = client.exec_command("echo $HOME && mkdir -p ~/autolitho/worker ~/autolitho/jobs ~/autolitho/results")
-            home_dir = stdout.read().decode("utf-8", errors="replace").strip().splitlines()[0]
+            _, stdout, stderr = client.exec_command("echo __HOME__=$HOME && mkdir -p ~/autolitho/worker ~/autolitho/jobs ~/autolitho/results")
+            out_home = stdout.read().decode("utf-8", errors="replace")
+            err_home = stderr.read().decode("utf-8", errors="replace")
             rc = stdout.channel.recv_exit_status()
             if rc != 0:
-                raise RuntimeError(f"Failed creating ~/autolitho directories: {stderr.read().decode('utf-8', errors='replace')}")
+                raise RuntimeError(f"Failed creating ~/autolitho directories: {err_home}")
+            home_dir = ""
+            for ln in out_home.splitlines():
+                if ln.startswith("__HOME__="):
+                    home_dir = ln.split("=", 1)[1].strip()
+                    break
+            if not home_dir:
+                raise RuntimeError(f"Could not determine remote $HOME directory: {out_home[:120]}")
 
             remote_worker = posixpath.join(home_dir, DEFAULT_REMOTE_WORKER)
             sftp = client.open_sftp()
@@ -224,7 +263,8 @@ class SSHConnectionManager:
             sl_py = shlex.quote(self._profile.slitho_python)
             rw_q = shlex.quote(remote_worker)
             check_cmd = (
-                f"hostname; nproc; free -h | awk '/Mem:/{{print $2,$7}}'; "
+                "echo __HOST__=$(hostname); echo __NPROC__=$(nproc); "
+                "echo __MEM__=$(free -h | awk '/Mem:/{print $2,$7}'); "
                 f"test -x {sl_py} && {sl_py} --version 2>&1 || echo NO_SLITHO_PY; "
                 f"test -f {rw_q} && {sl_py} -m py_compile {rw_q} && echo WORKER_COMPILED_OK; "
                 "test -d ~/autolitho/thirdparty/OpenILT && test -x ~/autolitho/.venv/bin/python && echo OPENILT_SERVER_OK"
@@ -233,7 +273,10 @@ class SSHConnectionManager:
             lines = [ln.strip() for ln in out_ch.read().decode("utf-8", errors="replace").splitlines() if ln.strip()]
             err_txt = err_ch.read().decode("utf-8", errors="replace").strip()
 
-            mem_parts = lines[2].split() if len(lines) > 2 else ["?", "?"]
+            host_val = next((ln.split("=", 1)[1].strip() for ln in lines if ln.startswith("__HOST__=")), self._profile.host)
+            nproc_str = next((ln.split("=", 1)[1].strip() for ln in lines if ln.startswith("__NPROC__=")), "0")
+            mem_str = next((ln.split("=", 1)[1].strip() for ln in lines if ln.startswith("__MEM__=")), "? ?")
+            mem_parts = mem_str.split() if mem_str else ["?", "?"]
             sl_py_ver = next((ln for ln in lines if ln.startswith("Python ")), "unknown")
             worker_ok = "WORKER_COMPILED_OK" in lines
             slitho_ok = "NO_SLITHO_PY" not in lines and sl_py_ver != "unknown"
@@ -241,12 +284,12 @@ class SSHConnectionManager:
             status = {
                 "connected": True,
                 "bootstrapped": worker_ok,
-                "host": lines[0] if lines else self._profile.host,
+                "host": host_val or self._profile.host,
                 "ip": self._profile.host,
                 "username": self._profile.username,
                 "host_fingerprint": self._host_fingerprint,
-                "cpu_cores": int(lines[1]) if len(lines) > 1 and lines[1].isdigit() else 0,
-                "ram_total": mem_parts[0],
+                "cpu_cores": int(nproc_str) if nproc_str.isdigit() else 0,
+                "ram_total": mem_parts[0] if mem_parts else "?",
                 "ram_available": mem_parts[1] if len(mem_parts) > 1 else "?",
                 "slitho_ready": slitho_ok,
                 "worker_ready": worker_ok,
@@ -279,7 +322,8 @@ class SSHConnectionManager:
         t0 = time.time()
         sl_py = shlex.quote(self._profile.slitho_python)
         cmd = (
-            "hostname; nproc; free -h | awk '/Mem:/{print $2,$7}'; "
+            "echo __HOST__=$(hostname); echo __NPROC__=$(nproc); "
+            "echo __MEM__=$(free -h | awk '/Mem:/{print $2,$7}'); "
             f"test -x {sl_py} && echo SLITHO_OK; "
             f"test -f ~/{DEFAULT_REMOTE_WORKER} && echo WORKER_OK; "
             "test -d ~/autolitho/thirdparty/OpenILT && test -x ~/autolitho/.venv/bin/python && echo OPENILT_OK"
@@ -289,16 +333,19 @@ class SSHConnectionManager:
             if rc != 0 and not out.strip():
                 raise RuntimeError(err.strip() or f"SSH exit code {rc}")
             lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
-            mem_parts = lines[2].split() if len(lines) > 2 else ["?", "?"]
+            host_val = next((ln.split("=", 1)[1].strip() for ln in lines if ln.startswith("__HOST__=")), self._profile.host)
+            nproc_str = next((ln.split("=", 1)[1].strip() for ln in lines if ln.startswith("__NPROC__=")), "0")
+            mem_str = next((ln.split("=", 1)[1].strip() for ln in lines if ln.startswith("__MEM__=")), "? ?")
+            mem_parts = mem_str.split() if mem_str else ["?", "?"]
             status = {
                 "connected": True,
-                "host": lines[0] if lines else self._profile.host,
+                "host": host_val or self._profile.host,
                 "ip": self._profile.host,
                 "username": self._profile.username,
                 "auth_method": self._profile.auth_method,
                 "host_fingerprint": self._host_fingerprint,
-                "cpu_cores": int(lines[1]) if len(lines) > 1 and lines[1].isdigit() else 0,
-                "ram_total": mem_parts[0],
+                "cpu_cores": int(nproc_str) if nproc_str.isdigit() else 0,
+                "ram_total": mem_parts[0] if mem_parts else "?",
                 "ram_available": mem_parts[1] if len(mem_parts) > 1 else "?",
                 "slitho_ready": "SLITHO_OK" in lines,
                 "worker_ready": "WORKER_OK" in lines,
@@ -369,8 +416,19 @@ class SSHConnectionManager:
         """Upload a generated script or mask file to ~/autolitho/jobs/<name>."""
         client = self._open_client(timeout=timeout)
         try:
-            _, stdout, _ = client.exec_command("echo $HOME && mkdir -p ~/autolitho/jobs")
-            home_dir = stdout.read().decode("utf-8", errors="replace").strip().splitlines()[0]
+            _, stdout, stderr = client.exec_command("echo __HOME__=$HOME && mkdir -p ~/autolitho/jobs")
+            out_h = stdout.read().decode("utf-8", errors="replace")
+            err_h = stderr.read().decode("utf-8", errors="replace")
+            rc = stdout.channel.recv_exit_status()
+            if rc != 0:
+                raise RuntimeError(f"Failed creating ~/autolitho/jobs: {err_h}")
+            home_dir = ""
+            for ln in out_h.splitlines():
+                if ln.startswith("__HOME__="):
+                    home_dir = ln.split("=", 1)[1].strip()
+                    break
+            if not home_dir:
+                raise RuntimeError("Could not resolve remote $HOME directory.")
             safe_name = posixpath.basename(remote_rel_job_name)
             remote_full = posixpath.join(home_dir, "autolitho/jobs", safe_name)
             sftp = client.open_sftp()

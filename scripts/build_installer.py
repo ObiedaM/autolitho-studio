@@ -1,6 +1,6 @@
-r"""Build BOTH distribution packages for AutoLitho Studio v6.2 on local SSD:
-  1. AutoLithoStudio_v6.2_Windows_Portable.zip  (Zero-install portable archive)
-  2. AutoLithoStudio_Setup_v6.2.exe             (Native Windows GUI Setup Wizard: installs to
+r"""Build BOTH distribution packages for AutoLitho Studio v6.5.0 on local SSD:
+  1. AutoLithoStudio_v6.5.0_Windows_Portable.zip  (Zero-install portable archive)
+  2. AutoLithoStudio_Setup_v6.5.0.exe             (Native Windows GUI Setup Wizard: installs to
      %LOCALAPPDATA%\\Programs\\AutoLithoStudio, creates Desktop + Start Menu shortcuts with icon,
      registers in Windows Installed Apps with uninstaller, and keeps user files isolated in
      %LOCALAPPDATA%\\AutoLithoStudio!)
@@ -17,7 +17,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-VERSION = "6.4.0"
+VERSION = "6.5.0"
 ROOT = Path(__file__).resolve().parent.parent
 BUILD_ROOT = Path.home() / "AutoLithoStudio_Build"
 DIST_APP_DIR = BUILD_ROOT / "dist" / "AutoLithoStudio"
@@ -41,7 +41,7 @@ import zipfile
 from pathlib import Path
 
 APP_NAME = "AutoLitho Studio"
-APP_VERSION = "6.4.0"
+APP_VERSION = "6.5.0"
 PUBLISHER = "Obieda Hassouneh"
 UNINSTALL_REG_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\AutoLithoStudio"
 
@@ -72,20 +72,50 @@ def _get_desktop_dir() -> Path:
 
 def _create_shortcut(lnk_path: Path, target_exe: Path, work_dir: Path, icon_file: Path, desc: str) -> None:
     lnk_path.parent.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    env["AL_LNK_PATH"] = str(lnk_path)
+    env["AL_TARGET_EXE"] = str(target_exe)
+    env["AL_WORK_DIR"] = str(work_dir)
+    env["AL_ICON_FILE"] = str(icon_file)
+    env["AL_DESC"] = str(desc)
     ps = (
         "$ws = New-Object -ComObject WScript.Shell; "
-        f"$s = $ws.CreateShortcut('{str(lnk_path).replace(chr(39), chr(39)*2)}'); "
-        f"$s.TargetPath = '{str(target_exe).replace(chr(39), chr(39)*2)}'; "
-        f"$s.WorkingDirectory = '{str(work_dir).replace(chr(39), chr(39)*2)}'; "
-        f"$s.IconLocation = '{str(icon_file).replace(chr(39), chr(39)*2)}'; "
-        f"$s.Description = '{desc}'; "
+        "$s = $ws.CreateShortcut($env:AL_LNK_PATH); "
+        "$s.TargetPath = $env:AL_TARGET_EXE; "
+        "$s.WorkingDirectory = $env:AL_WORK_DIR; "
+        "$s.IconLocation = $env:AL_ICON_FILE; "
+        "$s.Description = $env:AL_DESC; "
         "$s.Save()"
     )
     subprocess.run(
         ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps],
+        env=env,
         check=False,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
+
+
+def _safe_install_target(raw_dir: Path) -> Path:
+    """Protect drive roots, user folders, and non-empty unrelated directories from accidental deletion."""
+    target = raw_dir.resolve()
+    protected = {
+        Path.home().resolve(),
+        (Path.home() / "Desktop").resolve(),
+        (Path.home() / "Documents").resolve(),
+        (Path.home() / "Downloads").resolve(),
+    }
+    for env_k in ("LOCALAPPDATA", "APPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "SYSTEMROOT", "USERPROFILE"):
+        v = os.environ.get(env_k)
+        if v:
+            try:
+                protected.add(Path(v).resolve())
+            except Exception:
+                pass
+    if target.parent == target or target in protected:
+        target = target / "AutoLithoStudio"
+    elif target.exists() and any(target.iterdir()) and not (target / "AutoLithoStudio.exe").exists():
+        target = target / "AutoLithoStudio"
+    return target
 
 
 def _write_uninstaller(install_dir: Path, desktop_lnk: Path, start_dir: Path) -> Path:
@@ -209,11 +239,11 @@ class SetupWizard(tk.Tk):
 
     def _do_install(self) -> None:
         try:
-            install_dir = Path(self.install_dir_var.get()).resolve()
+            install_dir = _safe_install_target(Path(self.install_dir_var.get()))
             self._set_ui(5, "Closing any running AutoLitho Studio instance…")
             subprocess.run(["taskkill", "/F", "/IM", "AutoLithoStudio.exe"], capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
-            if install_dir.exists():
+            if install_dir.exists() and (install_dir / "AutoLithoStudio.exe").exists():
                 self._set_ui(12, "Cleaning previous application files (user data untouched)…")
                 shutil.rmtree(install_dir, ignore_errors=True)
             install_dir.mkdir(parents=True, exist_ok=True)

@@ -1,7 +1,7 @@
-# AutoLitho Studio v6.4.0 — Algorithms, Optical Physics Proofs & Quality Dossier
+# AutoLitho Studio v6.5.0 — Algorithms, Optical Physics Proofs & Quality Dossier
 
 **Prepared for Computational Lithography Research, Verification & Publication Workflows**  
-**Repository:** https://github.com/ObiedaM/autolitho-studio · **License:** MIT · **Verification Certificate:** [tests/verification_certificate.json](../tests/verification_certificate.json) (`5/5` Suites PASS in `128.06 s`)
+**Repository:** https://github.com/ObiedaM/autolitho-studio · **License:** MIT · **Verification Certificate:** [tests/verification_certificate.json](../tests/verification_certificate.json) (`5/5` Suites PASS in `177.97 s`)
 
 > [!IMPORTANT]
 > **Full Source Provenance Transparency ("Written From Scratch vs. Cloned Upstream")**  
@@ -10,9 +10,9 @@
 
 ---
 
-## 1. Provenance & Architecture Audit (v6.4.0)
+## 1. Provenance & Architecture Audit (v6.5.0)
 
-| Module / UI Method | Origin | Academic / Standard Source | Code Location | Role in v6.4.0 Pipeline |
+| Module / UI Method | Origin | Academic / Standard Source | Code Location | Role in v6.5.0 Pipeline |
 | :--- | :--- | :--- | :--- | :--- |
 | **Abbe–Hopkins Optical & Resist Engine** | **From Scratch** | Hopkins (1953) [1]; Mack (2007) [2]; Flagello (2000, 2004) [3, 4] | [local_physics.py](../backend/engines/local_physics.py) | `128×128` CPU FFT partial coherence (`9×9` OAI pupil), passive DC-preserving high-NA polarization filter, `193i` water immersion (`n=1.44`), 3-corner PVBand (`~50 ms`). |
 | **9-Knob OPC + 4-Rule Industrial MRC Guard** | **From Scratch** | Manhattan OPC [2]; SPIE / ICCAD-2013 MRC [8] | [opc_recipe.py](../backend/optimizers/opc_recipe.py) | 8-touching BFS net grouping, exact closed-form axis+diagonal bias cap, inter-net serif/hammerhead clipping + parent attachment, SRAF printability cap & open-mouth mousebites. |
@@ -24,15 +24,15 @@
 | **5. Gradient ILT (Built-In Curvilinear)** | **From Scratch** | Poonawala & Milanfar (2007) [7] | [solvers.py](../backend/optimizers/solvers.py) + [local_physics.py](../backend/engines/local_physics.py) | Continuous latent mask $m = \sigma(\beta\ell)$, exact analytical NumPy FFT-adjoint gradient (`10`-digit finite-difference verified), Adam + continuation annealing ($\beta: 3.5 \to 8.0$) + monotonic S-Litho signoff. |
 | **Unified 2D Auto-Match Exposure** | **From Scratch** | Rayleigh criterion & two-beam OAI [2] | [library.py](../backend/layouts/library.py), [batch_daemon.py](../server_worker/batch_daemon.py) | Rasterized silicon edge-gradient tensor $V/H = \sum|\partial_x T| / \sum|\partial_y T|$ (immune to `.glp`/`.gds` strip slicing); `18/18` app-vs-daemon parity. |
 | **Binary GDSII I/O & Cutline Metrology** | **From Scratch** | GDSII Stream Format; Mack NILS [2] | [gds_io.py](../backend/gds_io.py), [gds_writer.py](../backend/gds_writer.py), [app.py](../backend/app.py) | Lossless Layer `0` chrome + Layer `2` negative cutout round-trips (`<= 1.00 nm` / 1 DBU, `400` direct rects) & length-invariant bilinear CD/NILS cutlines (`0.0000` spread). |
-| **S-Litho Worker & Detached Overnight Daemon** | **From Scratch** | Synopsys `slitho_python3` API [12] | [slitho_worker.py](../server_worker/slitho_worker.py), [batch_daemon.py](../server_worker/batch_daemon.py) | **Shipped in v6.4.0:** Paramiko SSH RPC, cross-user `flock`, `--adapt-omp <= 8`, pure-stdlib interval-XOR union boundary + parity holes + LRC + MRC + early-stop + `max_hours` cutoff + RAPL energy + Dual Dark/Paper PDF. |
+| **S-Litho Worker & Detached Overnight Daemon** | **From Scratch** | Synopsys `slitho_python3` API [12] | [slitho_worker.py](../server_worker/slitho_worker.py), [batch_daemon.py](../server_worker/batch_daemon.py) | **Hardened in v6.5.0:** Paramiko SSH RPC, cross-user `flock`, `--adapt-omp <= 8`, pure-stdlib interval-XOR union boundary + parity holes + LRC + MRC + early-stop + `max_hours` cutoff + RAPL energy + Dual Dark/Paper PDF. |
 | **5-Suite Automated Proof Harness** | **From Scratch** | Refs. [1–11] physical & industrial standards | [verify_all_proofs.py](../tests/verify_all_proofs.py) | Machine-verifiable certificate ([verification_certificate.json](../tests/verification_certificate.json)) verifying physics, LRC, MRC, `18×5` solver matrix, OpenILT signoff, and GDSII/NILS QA. |
-| **6. GitHub OpenOPC/OpenILT (PyTorch)** | **Cloned Upstream** | Zheng, Yu & Wong (2023) [11] (`OpenOPC/OpenILT`) | [openilt_bridge.py](../backend/engines/openilt_bridge.py) + [openilt_runner.py](../server_worker/openilt_runner.py) | Invokes unmodified PyTorch `pylitho.simple` (24-kernel `lithosimple.txt` TCC) + v6.4.0 `run_openilt_with_signoff()` strict monotonic cross-oracle signoff guard. |
+| **6. GitHub OpenOPC/OpenILT (PyTorch)** | **Cloned Upstream** | Zheng, Yu & Wong (2023) [11] (`OpenOPC/OpenILT`) | [openilt_bridge.py](../backend/engines/openilt_bridge.py) + [openilt_runner.py](../server_worker/openilt_runner.py) | Invokes unmodified PyTorch `pylitho.simple` (24-kernel `lithosimple.txt` TCC) + `run_openilt_with_signoff()` strict monotonic cross-oracle signoff guard. |
 | **ICCAD 2013 & `gcd_45nm` Benchmarks** | **Public Suite** | Banerjee, Li & Nassif (2013) [8] | `backend/benchmarks/ICCAD2013/` | All 10 standard Metal-1 `.glp` clips (`M1_test1..10`) + real 45 nm standard-cell GDSII clip (`gcd_45nm`, `108` rects). |
 | **Synopsys S-Litho `Y-2026.06`** | **Commercial Oracle** | Synopsys Sentaurus Lithography [12] | Remote Linux cluster (`slitho_python3`) | Rigorous multi-layer optical stack + 6% AttPSM + Dill ABC / PEB resist physical signoff oracle. |
 
 ---
 
-## 2. Mathematical Proof of the Abbe–Hopkins Optical Simulator (v6.4.0)
+## 2. Mathematical Proof of the Abbe–Hopkins Optical Simulator (v6.5.0)
 
 Implemented from scratch in [backend/engines/local_physics.py](../backend/engines/local_physics.py) using **Abbe's extended-source partially coherent imaging formulation** [1, 2]:
 
@@ -64,9 +64,9 @@ $$\text{PVBand} = \text{Area}\!\left(\max(W_{\text{nom}}, W_{\min}, W_{\max}) - 
 > **Honest Physical Caveats:** Eq. (1) uses a 2D Kirchhoff thin-mask, a phenomenological scalar polarization attenuation proxy (where `TE == Azimuthal`), and a paraxial Fresnel quadratic defocus phase. At `193i NA 1.35` ($\sin\theta = \text{NA}/n_{\text{imm}} \approx 0.94$), exact non-paraxial spherical propagation $\sqrt{(n_{\text{imm}}/\lambda)^2 - \rho^2}$, full 3D Richards–Wolf / Jones vector optics, 3D mask topography shadowing (M3D), EUV photon stochastics, and Dill ABC / PEB resist chemistry are deferred to live Synopsys S-Litho signoff.
 
 ### 2.4 Automated 5-Suite Proof Certificate & S-Litho Calibration Proof
-Run `python tests/verify_all_proofs.py` to regenerate [tests/verification_certificate.json](../tests/verification_certificate.json) (`ALL_SUITES_PASSED` in `128.06 s`):
+Run `python tests/verify_all_proofs.py` to regenerate [tests/verification_certificate.json](../tests/verification_certificate.json) (`ALL_SUITES_PASSED` in `177.97 s`):
 
-| Proof Suite | Status | Verified Quantitative Certificate Measurements (v6.4.0) |
+| Proof Suite | Status | Verified Quantitative Certificate Measurements (v6.5.0) |
 | :--- | :---: | :--- |
 | **Suite 1 · Optical Physics & Adjoint** | **PASS** | `72/72` Parseval energy conservation (`max_err = 5.96e-8`); `18/18` layout passivity; 193i polarization `TE = Azimuthal = 0.90577 > Unpol = 0.87807 > TM = 0.85048`; coherent Rayleigh cutoff `0.0000` (100 nm pitch) vs `1.1312` (200 nm pitch at $\lambda/\text{NA}=143.0\text{ nm}$); defocus symmetry `2.38e-7`; FFT-adjoint FD `cos = 1.0000000000`, `rel_err <= 7.97e-8`. |
 | **Suite 2 · SDF Metrics & LRC Topology** | **PASS** | Perfect wafer `0.00`; ±1 px (`12.5 nm/px`) EPE `12.50 / 12.61 nm`; `M1_test4` 2-short injection score `183.67` (`bridges=2`); line break `pinch=1`; stray SRAF `1`; overnight daemon exact `0.00` vs bridged `1401.57`. |
@@ -75,7 +75,7 @@ Run `python tests/verify_all_proofs.py` to regenerate [tests/verification_certif
 | **Suite 5 · GDSII, Parity & QA** | **PASS** | **`18/18` lossless GDSII round-trips** (`max_err = 1.00 nm` / ≤ 1 DBU, Layer `0` & `2` cutouts preserved); **`18/18` Auto-Match parity** (app vs daemon); `0` double-minus report bugs; bilinear CD cutline NILS spread **`0.0000`**. |
 
 **Calibration Proof Against Commercial Synopsys S-Litho `Y-2026.06`:**
-- **v6.4.0 Matched Zero-Floor SDF `193i NA 1.35 Quasar`:** `ICCAD M1_test4` Local EPE `13.4 nm` vs Live S-Litho `15.6 nm` (**`|ΔEPE| = 2.2 nm`**, L2 `29.3% vs 30.7%`); `ICCAD M1_test6` Local EPE `9.3 nm` vs Live S-Litho `14.3 nm` (**`|ΔEPE| = 4.9 nm`**, L2 `18.6% vs 26.6%`) — mean **`3.6 nm`** EPE agreement at `~22×` speedup (`~50 ms vs 1.1 s`).
+- **Matched Zero-Floor SDF `193i NA 1.35 Quasar` (v6.5.0):** `ICCAD M1_test4` Local EPE `13.4 nm` vs Live S-Litho `15.6 nm` (**`|ΔEPE| = 2.2 nm`**, L2 `29.3% vs 30.7%`); `ICCAD M1_test6` Local EPE `9.3 nm` vs Live S-Litho `14.3 nm` (**`|ΔEPE| = 4.9 nm`**, L2 `18.6% vs 26.6%`) — mean **`3.6 nm`** EPE agreement at `~22×` speedup (`~50 ms vs 1.1 s`).
 - **Classic `405 nm / NA 0.40` (Matched v6.3 SDF EPE & SDF-Independent L2% / Live Pixel Wafer IoU):** `Isolated Bar` (`53.1 vs 56.2 nm`, `Δ 3.1 nm`, L2 `9.5% vs 12.8%`, **Wafer IoU `85.65%`**, `28×`), `H-Gate` (`92.0 vs 92.1 nm`, **`Δ 0.1 nm`**, L2 `30.6% vs 30.1%`, **Wafer IoU `79.97%`**, `35×`), `90° Elbow` (`65.4 vs 60.4 nm`, `Δ 5.0 nm`, L2 `18.9% vs 19.1%`, `29×`), `T-Junction` (`82.6 vs 74.2 nm`, `Δ 8.4 nm`, L2 `24.9% vs 22.8%`, `30×`) — mean **`4.2 nm`** EPE agreement (`ΔL2 = 0.2%–3.3%`, `75.0 ms vs 2.28 s`, `~30×` faster).
 
 ---
@@ -136,10 +136,10 @@ $$R_{\text{Rayleigh}} = k_1\frac{\lambda}{\text{NA}}\;\;(k_1=0.50), \qquad \text
 ## 5. Verified Benchmark Summary (Live S-Litho `Y-2026.06`, 18×5 Matrix & OpenILT Signoff)
 
 ### 5.1 Live Commercial Synopsys S-Litho `Y-2026.06` Highlights (Remote Linux Cluster)
-- **`ICCAD 2013 M1_test6` (v6.4.0 193i Zero-Floor Matched Baselines):**
+- **`ICCAD 2013 M1_test6` (`193i` Zero-Floor Matched Baselines):**
   - Auto-Match A/B (`Dipole-Y` → `Auto-Match Quasar`): Score **`94.4 -> 77.3 (-18.1%)`**, EPE `16.4 -> 14.3 nm`, Viols `226 -> 180`, PVBand **`37.9% -> 25.0% (-33.9%)`**.
   - Live **Joint 13D SMO** (`Quasar` → `Quadrupole σ 0.34/0.46`, 260 evals): Score **`77.3 -> 60.4 (-21.9%; -36.0% combined vs. old Dipole-Y)`**, EPE **`14.3 -> 6.9 nm (-52.0%)`**, Violations **`180 -> 17 (-90.6%)`**, L2 `26.6% -> 14.5%` (beating matched-baseline 9D GWO `77.3 -> 73.2`, `151` viols).
-- **`ICCAD 2013 M1_test4` (v6.4.0 193i Matched Baselines):**
+- **`ICCAD 2013 M1_test4` (`193i` Matched Baselines):**
   - Live **Joint 13D SMO** (`Quasar` → `Quasar σ 0.30/0.61`, 24 evals, 15 shots): Score **`97.9 -> 60.0 (-38.7%)`**, EPE **`15.6 -> 7.7 nm (-50.5%)`**, Violations **`94 -> 15 (-84.0%)`**, PVBand **`44.7% -> 27.4% (-38.7%)`** — beating matched-baseline Adaptive OPC (`97.9 -> 84.1 [-14.1%]`, `45` viols) by `24.1` points.
 - **`193i Contact / Via Array` & Classic `405 nm` Runs:** `193i Vias` Live GWO `160.0 -> 80.4 (-49.8%)`, L2 `79.7% -> 23.4%`; `T-Junction` Joint SMO reaches lowest absolute S-Litho score **`61.6`**, EPE **`41.4 nm`**, `58` viols, `11.0%` PVB in `13` shots (vs GWO `67.5` and ILT `70.5`; differing initial optics disclosed transparently in the Dossier); `Dense 3-Line` GWO `253.3 -> 131.0 (-48.3%)`; `H-Gate` SMO `126.8 -> 75.5 (-40.5%)` & Adaptive `122.9 -> 73.8 (-40.0%)`; `M1_test3` SMO `51.0 -> 48.2 (-5.5%)`; near-spec `M1_test5` Agentic cleanly retained base `38.9`.
 

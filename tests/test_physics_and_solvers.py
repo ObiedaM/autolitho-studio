@@ -251,7 +251,7 @@ def test_v64_hardening_regression_fixes() -> None:
     2. safe_pct_reduction guards base <= 1e-6 (eliminates -1.95B% and false +100% when base_pvb == 0.0).
     3. _apply_daemon_opc_rects matches batch_daemon._apply_simple_opc MRC geometry 1:1 on M1_test4 & elbow.
     4. aerial_to_resist(soft=True) is float32 overflow-free at I=5.0, dose=2.0.
-    5. Sub-24 nm EUV features (16 nm lines) are preserved at bias=0 without bloating to 24 nm, and /api/health == 6.4.0.
+    5. Sub-24 nm EUV features (16 nm lines) are preserved at bias=0 without bloating to 24 nm, and /api/health == 6.5.0.
     """
     bd = _load_batch_daemon()
     eng = LocalOpticalEngine(grid_size=64)
@@ -373,15 +373,154 @@ def test_v64_hardening_regression_fixes() -> None:
     m1_neg = apply_opc_recipe(get_layout("m1_193i_45nm"), OPCRecipe(edge_bias_nm=-80.0), enforce_mrc=True)
     assert all(r.width >= 24.0 and r.height >= 24.0 for r in m1_neg)
 
-    # 6. /api/health version parity == 6.4.0
+    # 6. /api/health version parity == 6.5.0
     health = api_health()
-    assert health["version"] == "6.4.0", f"Expected /api/health version 6.4.0, got {health['version']}"
-    assert app_mod.app.version == "6.4.0"
+    assert health["version"] == "6.5.0", f"Expected /api/health version 6.5.0, got {health['version']}"
+    assert app_mod.app.version == "6.5.0"
 
     print(
-        "[PASS] 5. v6.4.0 hardening fixes (load-gds window_nm_override, safe_pct_reduction zero-PVB, "
+        "[PASS] 5. v6.4.0+v6.5.0 hardening fixes (load-gds window_nm_override, safe_pct_reduction zero-PVB, "
         f"M1_test4 daemon MRC parity w={a_rects[0].width:.2f}nm, soft resist overflow-free, EUV 16nm preserved, health={health['version']})"
     )
+
+
+def test_v65_security_and_hardening_fixes() -> None:
+    """Permanent regression lock for all v6.5.0 security, concurrency, XSS, path-traversal, and resilience fixes."""
+    import ast
+    import re
+    from fastapi import HTTPException
+    from backend.agent.self_improving_agent import generate_slitho_script
+    from backend.batch_runner import BatchManager
+    from backend.projects import ProjectStore
+    from backend.report_gen import render_html_report
+
+    # 1. Path traversal & token validation across export, ICCAD, pulled GDS, batch, and project endpoints
+    for bad_id in ("../secret", "..\\secret", "C:\\Windows\\win.ini", "", "a/b", "run.id"):
+        try:
+            app_mod._safe_token(bad_id, "run_id")
+            raise AssertionError(f"_safe_token accepted malicious id: {bad_id!r}")
+        except HTTPException as exc:
+            assert exc.status_code == 400
+
+    for bad_file in ("..", "../app.py", "sub/M1_test1.glp", "sub\\M1_test1.glp", "evil.txt"):
+        try:
+            app_mod.api_load_iccad2013(app_mod.LoadICCADRequest(file=bad_file))
+            raise AssertionError(f"api_load_iccad2013 accepted bad filename: {bad_file!r}")
+        except HTTPException as exc:
+            assert exc.status_code in (400, 404)
+
+    with tempfile.TemporaryDirectory() as td:
+        bm = BatchManager(Path(td) / "batches", lambda _j: {})
+        try:
+            bm._batch_dir("..")
+            raise AssertionError("BatchManager._batch_dir accepted '..'")
+        except ValueError:
+            pass
+
+        ps = ProjectStore(Path(td) / "projects")
+        try:
+            ps.load_project("..")
+            raise AssertionError("ProjectStore.load_project accepted '..'")
+        except FileNotFoundError:
+            pass
+        assert ps.delete_project("..") is False
+
+    # 2. Localhost-only CORS/WS origin regex & static env-var PowerShell toast (zero interpolation!)
+    assert app_mod._LOCAL_ORIGIN_RE.fullmatch("http://127.0.0.1:8088")
+    assert app_mod._LOCAL_ORIGIN_RE.fullmatch("http://localhost:8088")
+    assert not app_mod._LOCAL_ORIGIN_RE.fullmatch("https://evil.example")
+    assert "$env:AL_TOAST_TITLE" in app_mod._STATIC_TOAST_PS
+    assert "$env:AL_TOAST_MSG" in app_mod._STATIC_TOAST_PS
+
+    # 3. Python code injection blocked in generate_slitho_script() + clean gui=True support
+    evil_lay = copy.deepcopy(get_layout("isolated_bar"))
+    evil_lay.name = 'Evil"""\nimport os; os.system("echo PWNED")\n"""'
+    script_headless = generate_slitho_script(evil_lay, [r.to_dict() for r in evil_lay.rects], gui=False)
+    script_gui = generate_slitho_script(evil_lay, [r.to_dict() for r in evil_lay.rects], gui=True)
+    tree = ast.parse(script_headless)
+    # Only: docstring Expr, ImportFrom, Assign(TEMPLATE), FunctionDef(main), If(__name__)
+    assert len(tree.body) == 5, f"Unexpected injected top-level AST nodes in generated script: {len(tree.body)}"
+    assert "--no-gui" in script_headless
+    assert "--no-gui" not in script_gui and "input(" in script_gui
+
+    # 4. HTML/XSS escaping in report_gen & BatchManager morning report (including javascript: img src blocking)
+    xss_payload = "<script>alert(1)</script>"
+    rep_html = render_html_report({
+        "layout": {"name": xss_payload, "window_nm": 1600, "wavelength_nm": 193, "na": 1.35},
+        "engine_name": xss_payload,
+        "optimizer": xss_payload,
+        "baseline_metrics": {"composite_score": 50.0, "epe_mean_nm": 10.0, "epe_max_nm": 20.0, "epe_violations": 1, "l2_pct": 5.0, "pvband_pct": 4.0},
+        "best_metrics": {"composite_score": 25.0, "epe_mean_nm": 5.0, "epe_max_nm": 10.0, "epe_violations": 0, "l2_pct": 2.0, "pvband_pct": 2.0},
+        "baseline_panels": {"wafer_png": "javascript:alert(1)"},
+        "best_panels": {"mask_png": "javascript:alert(2)", "wafer_png": "data:image/png;base64,AAAA", "error_png": "javascript:alert(3)"},
+        "best_recipe": {"edge_bias_nm": 10.0},
+        "history": [],
+    })
+    assert "<script>alert(1)</script>" not in rep_html
+    assert "javascript:alert(" not in rep_html
+
+    with tempfile.TemporaryDirectory() as td:
+        bm2 = BatchManager(Path(td) / "batches", lambda _j: {})
+        bm2._save_state({
+            "batch_id": "batch_xss_test",
+            "name": xss_payload,
+            "status": "completed",
+            "engine_mode": "local",
+            "created_at": "2026-01-01",
+            "elapsed_sec": 1.0,
+            "items": [{
+                "layout_id": "x1",
+                "layout_name": xss_payload,
+                "solver": xss_payload,
+                "status": "done",
+                "base_score": 50,
+                "opt_score": 20,
+                "improvement_pct": 60,
+                "base_epe_nm": 20,
+                "opt_epe_nm": 5,
+                "epe_reduction_pct": 75,
+                "mrc_shots": xss_payload,
+                "best_recipe": {"smo_source": {"source_type": xss_payload, "sigma_inner": xss_payload, "sigma_outer": 0.9, "pole_angle_deg": 40}},
+            }],
+        })
+        m_html = (Path(td) / "batches" / "batch_xss_test" / "morning_report.html").read_text(encoding="utf-8")
+        assert "<script>alert(1)</script>" not in m_html
+
+    # 5. Unique multi-upload IDs (zero 1s collision), strict .glp slug, NaN OPC resilience, zero-optics clamp, pack_size=1, secret-stripping prefs
+    bar = get_layout("isolated_bar")
+    with tempfile.TemporaryDirectory() as td:
+        gp = Path(td) / "bar.gds"
+        write_gds(gp, bar.rects)
+        raw_gds = gp.read_bytes()
+        s1, _ = parse_gds_bytes(raw_gds, name="dupA")
+        s2, _ = parse_gds_bytes(raw_gds, name="dupB")
+        assert s1.id != s2.id, f"Sub-second GDS uploads collided on id {s1.id}"
+
+    glp_spec, _ = parse_glp_text("RECT N M1 0 0 100 100\n", name="../../evil\\clip")
+    assert re.fullmatch(r"[A-Za-z0-9_-]+", glp_spec.id), f"Unsanitized GLP layout id: {glp_spec.id}"
+
+    nan_rec = OPCRecipe.from_dict({"edge_bias_nm": float("nan"), "serif_size_nm": float("inf")})
+    assert all(np.isfinite(v) for v in nan_rec.to_dict().values())
+
+    clamped = app_mod.resolve_layout("isolated_bar", {"wavelength_nm": 0.0, "na": 0.0, "window_nm": -50.0, "dose_nominal": 0.0})
+    eng = LocalOpticalEngine(grid_size=64)
+    sim_c = eng.evaluate_rects(clamped, clamped.rects)
+    assert np.isfinite(sim_c.metrics.composite_score)
+
+    r_gwo1 = run_gwo_opc(get_layout("isolated_bar"), eng, pack_size=1, iterations=1)
+    r_smo1 = run_smo_gwo(get_layout("isolated_bar"), eng, pack_size=1, iterations=1)
+    assert r_gwo1.total_evals >= 3 and r_smo1.total_evals >= 3
+
+    stripped = app_mod._strip_sensitive_keys({"uiMode": "simple", "password": "secret", "nested": {"gemini_key": "AIza", "ok": 1}})
+    assert "password" not in stripped and "gemini_key" not in stripped["nested"] and stripped["nested"]["ok"] == 1
+
+    # 6. Daemon version & zero /home/Students/ privacy leak check
+    bd_src = (REPO / "server_worker" / "batch_daemon.py").read_text(encoding="utf-8")
+    app_src = (REPO / "backend" / "app.py").read_text(encoding="utf-8")
+    assert '"daemon_version": "6.5-hardened"' in bd_src
+    assert "/home/Students/" not in app_src
+
+    print("[PASS] 6. v6.5.0 security, XSS, path-traversal, script-injection, NaN/clamp & uniqueness regression suite passed")
 
 
 if __name__ == "__main__":
@@ -390,4 +529,5 @@ if __name__ == "__main__":
     test_opc_gds_and_automatch_parity()
     test_cutline_nils_and_solvers()
     test_v64_hardening_regression_fixes()
+    test_v65_security_and_hardening_fixes()
     print("\nALL AUTOLITHO PHYSICS & SOLVER VERIFICATION TESTS PASSED!")

@@ -52,16 +52,20 @@ class ProjectStore:
         return doc
 
     def load_project(self, project_id: str) -> Dict[str, Any]:
-        safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", project_id)
-        fp = self.projects_dir / f"{safe_id}.autolitho.json"
-        if not fp.exists():
+        safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", project_id or "")
+        if not safe_id:
+            raise FileNotFoundError(f"Project '{project_id}' not found")
+        fp = (self.projects_dir / f"{safe_id}.autolitho.json").resolve()
+        if not fp.is_relative_to(self.projects_dir.resolve()) or not fp.is_file():
             raise FileNotFoundError(f"Project '{project_id}' not found")
         return json.loads(fp.read_text(encoding="utf-8"))
 
     def delete_project(self, project_id: str) -> bool:
-        safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", project_id)
-        fp = self.projects_dir / f"{safe_id}.autolitho.json"
-        if fp.exists():
+        safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", project_id or "")
+        if not safe_id:
+            return False
+        fp = (self.projects_dir / f"{safe_id}.autolitho.json").resolve()
+        if fp.is_relative_to(self.projects_dir.resolve()) and fp.is_file():
             fp.unlink()
             return True
         return False

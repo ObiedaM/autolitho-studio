@@ -1,4 +1,4 @@
-"""AutoLitho Studio v3 — FastAPI Backend, Live Streaming Agent, Real GitHub OpenILT & Campus S-Litho."""
+"""AutoLitho Studio v6.5.0 — FastAPI Backend, Live Streaming Agent, Real GitHub OpenILT & Campus S-Litho."""
 
 from __future__ import annotations
 
@@ -7,14 +7,18 @@ import base64
 import copy
 import io
 import json
+import math
 import os
+import posixpath
 import queue
 import re
+import shlex
 import socket
 import subprocess
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -101,10 +105,35 @@ playbook_store = PlaybookStore(DATA_DIR / "playbook.json")
 litho_agent = SelfImprovingLithoAgent(playbook_store)
 project_store = ProjectStore(PROJECTS_DIR)
 
-console_bus.emit("SYSTEM", "AutoLitho Studio v6.4 initialized (193i Default · Symmetric EPE Daemon · Persistent Prefs · Dark/Paper PDF).", level="ok")
+console_bus.emit("SYSTEM", "AutoLitho Studio v6.5.0 initialized (DPI-Proof Desktop · Hardened Security · Instant Local Startup · 193i Default).", level="ok")
 
 CUSTOM_LAYOUTS: Dict[str, LayoutSpec] = {}
+_CUSTOM_LAYOUTS_LOCK = threading.RLock()
+_PREFS_LOCK = threading.Lock()
 LATEST_SIM_STATE: Dict[str, Any] = {"sim": None, "baseline": None, "window_nm": 3200.0, "dose_nominal": 45.0}
+
+_SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_LOCAL_ORIGIN_RE = re.compile(r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$", re.IGNORECASE)
+_SENSITIVE_PREF_KEYS = ("password", "api_key", "gemini_key", "secret", "token", "passphrase")
+
+
+def _safe_token(value: str, label: str = "identifier") -> str:
+    val = (value or "").strip()
+    if not _SAFE_TOKEN_RE.fullmatch(val):
+        raise HTTPException(status_code=400, detail=f"Invalid {label}.")
+    return val
+
+
+def _strip_sensitive_keys(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        return {
+            k: _strip_sensitive_keys(v)
+            for k, v in obj.items()
+            if not any(s in str(k).lower() for s in _SENSITIVE_PREF_KEYS)
+        }
+    if isinstance(obj, list):
+        return [_strip_sensitive_keys(x) for x in obj]
+    return obj
 
 
 def _serialize_layout(spec: LayoutSpec) -> Dict[str, Any]:
@@ -137,8 +166,10 @@ def _serialize_layout(spec: LayoutSpec) -> Dict[str, Any]:
 
 
 def _deserialize_layout(d: Dict[str, Any]) -> LayoutSpec:
+    raw_id = str(d.get("id", "custom"))
+    safe_id = re.sub(r"[^a-zA-Z0-9_-]+", "_", raw_id).strip("_")[:64] or f"custom_{uuid.uuid4().hex[:6]}"
     return LayoutSpec(
-        id=str(d["id"]),
+        id=safe_id,
         name=str(d["name"]),
         category=str(d.get("category", "Custom Layout")),
         description=str(d.get("description", "")),
@@ -169,33 +200,59 @@ def _load_custom_layouts() -> None:
     if not CUSTOM_LAYOUTS_FILE.exists():
         return
     try:
-        for d in json.loads(CUSTOM_LAYOUTS_FILE.read_text(encoding="utf-8")):
-            spec = _deserialize_layout(d)
-            CUSTOM_LAYOUTS[spec.id] = spec
+        with _CUSTOM_LAYOUTS_LOCK:
+            for d in json.loads(CUSTOM_LAYOUTS_FILE.read_text(encoding="utf-8")):
+                spec = _deserialize_layout(d)
+                CUSTOM_LAYOUTS[spec.id] = spec
     except Exception:
         pass
 
 
 def _save_custom_layouts() -> None:
-    CUSTOM_LAYOUTS_FILE.write_text(json.dumps([_serialize_layout(s) for s in CUSTOM_LAYOUTS.values()], indent=2), encoding="utf-8")
+    with _CUSTOM_LAYOUTS_LOCK:
+        payload = json.dumps([_serialize_layout(s) for s in CUSTOM_LAYOUTS.values()], indent=2)
+        CUSTOM_LAYOUTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = CUSTOM_LAYOUTS_FILE.with_suffix(".json.tmp")
+        try:
+            tmp.write_text(payload, encoding="utf-8")
+            tmp.replace(CUSTOM_LAYOUTS_FILE)
+        except OSError:
+            CUSTOM_LAYOUTS_FILE.write_text(payload, encoding="utf-8")
 
 
 _load_custom_layouts()
 
+_OPTICS_BOUNDS: Dict[str, tuple[float, float]] = {
+    "wavelength_nm": (1.0, 2000.0),
+    "na": (0.05, 2.0),
+    "dose_nominal": (1.0, 1000.0),
+    "defocus_delta_nm": (0.0, 5000.0),
+    "dose_delta_pct": (0.0, 50.0),
+    "epe_spec_nm": (0.5, 2000.0),
+    "window_nm": (50.0, 20000.0),
+    "sigma_outer": (0.05, 0.99),
+    "sigma_inner": (0.0, 0.95),
+    "pole_angle_deg": (5.0, 180.0),
+    "source_rotation_deg": (-360.0, 360.0),
+    "immersion_index": (1.0, 2.5),
+}
+
 
 def resolve_layout(layout_id: str, optics_override: Optional[Dict[str, Any]] = None) -> LayoutSpec:
-    base = CUSTOM_LAYOUTS.get(layout_id) or BENCHMARK_LAYOUTS.get(layout_id)
+    with _CUSTOM_LAYOUTS_LOCK:
+        base = CUSTOM_LAYOUTS.get(layout_id) or BENCHMARK_LAYOUTS.get(layout_id)
     if base is None:
         raise KeyError(f"Unknown layout_id '{layout_id}'")
     spec = copy.deepcopy(base)
     if optics_override:
-        for field_name in (
-            "wavelength_nm", "na", "dose_nominal", "defocus_delta_nm", "dose_delta_pct",
-            "epe_spec_nm", "window_nm", "sigma_outer", "sigma_inner",
-            "pole_angle_deg", "source_rotation_deg", "immersion_index",
-        ):
+        for field_name, (lo, hi) in _OPTICS_BOUNDS.items():
             if field_name in optics_override and optics_override[field_name] is not None:
-                setattr(spec, field_name, float(optics_override[field_name]))
+                try:
+                    val = float(optics_override[field_name])
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(val):
+                    setattr(spec, field_name, max(lo, min(hi, val)))
         for str_field in ("source_type", "polarization"):
             if str_field in optics_override and optics_override[str_field]:
                 setattr(spec, str_field, str(optics_override[str_field]))
@@ -203,13 +260,20 @@ def resolve_layout(layout_id: str, optics_override: Optional[Dict[str, Any]] = N
 
 
 def all_layout_summaries() -> List[Dict[str, Any]]:
-    customs = [{**spec.to_summary(), "is_custom": True} for spec in CUSTOM_LAYOUTS.values()]
+    with _CUSTOM_LAYOUTS_LOCK:
+        customs = [{**spec.to_summary(), "is_custom": True} for spec in CUSTOM_LAYOUTS.values()]
     builtins = [{**d, "is_custom": False} for d in list_layouts()]
     return customs + builtins
 
 
-app = FastAPI(title="AutoLitho Studio", version="6.4.0")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app = FastAPI(title="AutoLitho Studio", version="6.5.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[],
+    allow_origin_regex=r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$",
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 # -------------------- Silicon Panel Rendering --------------------
@@ -273,7 +337,8 @@ def _playbook_summary() -> Dict[str, Any]:
 
 
 def _pack_opt_result(layout: LayoutSpec, res: OptimizationResult) -> Dict[str, Any]:
-    run_id = f"{layout.id}_{int(time.time())}"
+    safe_lid = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(layout.id or "run")).strip("_")[:64] or "run"
+    run_id = f"{safe_lid}_{int(time.time())}_{uuid.uuid4().hex[:6]}"
     gds_path = EXPORTS_DIR / f"{run_id}.gds"
     write_gds(gds_path, res.best.mask_rects, target_rects=layout.rects)
     script_txt = generate_slitho_script(layout, [r.to_dict() for r in res.best.mask_rects])
@@ -428,6 +493,8 @@ class CustomCanvasLayoutRequest(BaseModel):
     defocus_delta_nm: float = 250.0
     dose_delta_pct: float = 8.0
     epe_spec_nm: float = 45.0
+    immersion_index: float = 1.0
+    source_type: str = "conventional"
 
 
 class ProjectSaveRequest(BaseModel):
@@ -472,7 +539,7 @@ def api_console_stream():
 def api_health() -> Dict[str, Any]:
     return {
         "status": "ok",
-        "version": "6.4.0",
+        "version": "6.5.0",
         "local_engine": local_engine.name,
         "openilt": openilt_engine.status(),
         "gemini_api_configured": bool(get_active_gemini_key()),
@@ -517,12 +584,15 @@ class LoadICCADRequest(BaseModel):
 
 @app.post("/api/benchmarks/iccad2013/load")
 def api_load_iccad2013(req: LoadICCADRequest) -> Dict[str, Any]:
-    safe_name = Path(req.file).name
-    fp = ICCAD_BENCH_DIR / safe_name
-    if not fp.exists():
+    safe_name = Path(req.file or "").name
+    if not safe_name or not safe_name.lower().endswith(".glp") or "/" in req.file or "\\" in req.file or ".." in req.file:
+        raise HTTPException(status_code=400, detail="Invalid ICCAD2013 benchmark filename.")
+    fp = (ICCAD_BENCH_DIR / safe_name).resolve()
+    if not fp.is_relative_to(ICCAD_BENCH_DIR.resolve()) or not fp.is_file():
         raise HTTPException(status_code=404, detail=f"ICCAD2013 benchmark '{safe_name}' not found.")
     spec, meta = parse_glp_text(fp.read_text(encoding="utf-8"), name=fp.stem, window_nm=req.window_nm)
-    CUSTOM_LAYOUTS[spec.id] = spec
+    with _CUSTOM_LAYOUTS_LOCK:
+        CUSTOM_LAYOUTS[spec.id] = spec
     _save_custom_layouts()
     console_bus.emit("DATA", f"Loaded published ICCAD2013 benchmark {fp.stem} ({meta['source_polygons']} polygons -> {meta['rect_count']} rects)", level="ok")
     return {"ok": True, "layout": {**spec.to_summary(), "is_custom": True}, "meta": meta, "layouts": all_layout_summaries()}
@@ -535,11 +605,14 @@ def api_experimental_wire_proof(req: GuiHandoffRequest) -> Dict[str, Any]:
     """Execute one real Synopsys S-Litho roundtrip and return full wire-level proof (PID, license keys, raw contours, saved .slo)."""
     opt_dict = req.optics.model_dump(exclude_none=True) if req.optics else None
     template_slo = opt_dict.pop("template_slo", None) if opt_dict else None
-    layout = resolve_layout(req.layout_id, opt_dict)
+    try:
+        layout = resolve_layout(req.layout_id, opt_dict)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
     recipe = OPCRecipe.from_dict(req.recipe) if req.recipe else OPCRecipe()
     rects = apply_opc_recipe(layout, recipe)
 
-    remote_slo = f"/home/Students/{ssh_manager.profile.username}/autolitho/jobs/live_proof.slo"
+    remote_slo = "~/autolitho/jobs/live_proof.slo"
     try:
         sim = slitho_engine.evaluate_batch(
             layout,
@@ -573,12 +646,15 @@ def api_experimental_launch_gui(req: GuiHandoffRequest) -> Dict[str, Any]:
     """Save the active mask into a real .slo project on the server and launch the PHYSICAL Synopsys S-Litho Qt GUI over X11."""
     opt_dict = req.optics.model_dump(exclude_none=True) if req.optics else None
     template_slo = opt_dict.pop("template_slo", None) if opt_dict else None
-    layout = resolve_layout(req.layout_id, opt_dict)
+    try:
+        layout = resolve_layout(req.layout_id, opt_dict)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
     recipe = OPCRecipe.from_dict(req.recipe) if req.recipe else OPCRecipe()
     rects = apply_opc_recipe(layout, recipe)
 
     prof = ssh_manager.profile
-    remote_slo = f"/home/Students/{prof.username}/autolitho/jobs/gui_preview.slo"
+    remote_slo = "~/autolitho/jobs/gui_preview.slo"
 
     # Step 1: Run a quick headless S-Litho pass to build & save a genuine .slo project with the active mask + optics
     console_bus.emit("S-LITHO", f"Preparing physical GUI project {remote_slo} ({len(rects)} mask rects)...")
@@ -593,20 +669,38 @@ def api_experimental_launch_gui(req: GuiHandoffRequest) -> Dict[str, Any]:
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Could not save .slo on server before GUI launch: {exc}")
 
-    slitho_bin = str(Path(prof.slitho_python).parent / "slitho").replace("\\", "/")
-    gui_cmd = f"{slitho_bin} --verbose --adapt-omp {min(int(prof.omp_threads), 8)} {remote_slo}"
+    saved_slo_actual = (
+        (slitho_engine.last_wire_proof or {}).get("server_proof", {}).get("saved_slo")
+        or remote_slo
+    )
+    if str(saved_slo_actual).startswith("error:"):
+        saved_slo_actual = remote_slo
+    slitho_bin = posixpath.join(posixpath.dirname(prof.slitho_python), "slitho")
+    slo_arg = (
+        f'"$HOME/"{shlex.quote(saved_slo_actual[2:])}'
+        if str(saved_slo_actual).startswith("~/")
+        else shlex.quote(str(saved_slo_actual))
+    )
+    gui_cmd = f"{shlex.quote(slitho_bin)} --verbose --adapt-omp {min(int(prof.omp_threads), 8)} {slo_arg}"
     x11_active = _check_local_x11_server()
 
     launched_direct = False
     launch_note = ""
     if x11_active and prof.auth_method == "key":
         try:
+            if (
+                not prof.host or not prof.username
+                or prof.host.startswith("-") or prof.username.startswith("-")
+                or any(c.isspace() for c in prof.host) or any(c.isspace() for c in prof.username)
+            ):
+                raise ValueError("Invalid SSH host or username for direct X11 launch.")
             env = os.environ.copy()
             env["DISPLAY"] = "127.0.0.1:0.0"
             ssh_cmd = [
                 "ssh", "-Y", "-o", "BatchMode=yes",
                 "-i", os.path.expanduser(prof.key_path),
                 "-p", str(prof.port),
+                "--",
                 f"{prof.username}@{prof.host}",
                 gui_cmd,
             ]
@@ -637,7 +731,7 @@ def api_experimental_launch_gui(req: GuiHandoffRequest) -> Dict[str, Any]:
             threading.Thread(target=_stream_gui_logs, args=(proc,), daemon=True).start()
             launched_direct = True
             launch_note = (
-                f"Saved {remote_slo} and launched physical Synopsys S-Litho Qt GUI over X11 (Moba/X)! "
+                f"Saved {saved_slo_actual} and launched physical Synopsys S-Litho Qt GUI over X11 (Moba/X)! "
                 f"Allow ~8-10 seconds for the Qt window to appear on your desktop; watch live startup logs in the Terminal."
             )
             console_bus.emit("S-LITHO", launch_note, level="ok")
@@ -647,14 +741,14 @@ def api_experimental_launch_gui(req: GuiHandoffRequest) -> Dict[str, Any]:
         launch_note = "Saved .slo on server, but no local X11 display server detected on port 6000. Open MobaXterm (keep its X server icon green) and click Launch again."
         console_bus.emit("S-LITHO", launch_note, level="warn")
     else:
-        launch_note = f"Saved {remote_slo}! Since password auth is active, paste this 1-line command into MobaXterm X11."
+        launch_note = f"Saved {saved_slo_actual}! Since password auth is active, paste this 1-line command into MobaXterm X11."
 
     return {
         "ok": True,
         "x11_server_detected": x11_active,
         "launched_direct": launched_direct,
         "note": launch_note,
-        "remote_slo": remote_slo,
+        "remote_slo": saved_slo_actual,
         "mobaxterm_command": gui_cmd,
         "wire_proof": slitho_engine.last_wire_proof,
     }
@@ -663,6 +757,10 @@ def api_experimental_launch_gui(req: GuiHandoffRequest) -> Dict[str, Any]:
 @app.websocket("/ws/ssh-terminal")
 async def ws_ssh_terminal(ws: WebSocket):
     """Real interactive Linux PTY terminal on the remote SSH server over Paramiko invoke_shell()."""
+    origin = (ws.headers.get("origin") or "").strip()
+    if origin and not _LOCAL_ORIGIN_RE.fullmatch(origin):
+        await ws.close(code=1008)
+        return
     await ws.accept()
     client = None
     channel = None
@@ -670,8 +768,8 @@ async def ws_ssh_terminal(ws: WebSocket):
     loop = asyncio.get_running_loop()
 
     try:
-        client = ssh_manager._open_client(timeout=10.0)
-        channel = client.invoke_shell(term="vt100", width=120, height=28)
+        client = await asyncio.to_thread(ssh_manager._open_client, 10.0)
+        channel = await asyncio.to_thread(client.invoke_shell, "vt100", 120, 28)
         channel.settimeout(0.2)
         await ws.send_text(
             f"\r\n[AutoLitho Interactive SSH PTY] Connected to {ssh_manager.profile.username}@{ssh_manager.profile.host}:{ssh_manager.profile.port}\r\n"
@@ -696,7 +794,7 @@ async def ws_ssh_terminal(ws: WebSocket):
         while True:
             data = await ws.receive_text()
             if channel is not None and not channel.closed:
-                channel.send(data)
+                await asyncio.to_thread(channel.send, data)
     except WebSocketDisconnect:
         pass
     except Exception as exc:
@@ -730,11 +828,14 @@ def api_ssh_config() -> Dict[str, Any]:
 
 @app.post("/api/ssh/configure")
 def api_ssh_configure(req: SSHConfigureRequest) -> Dict[str, Any]:
-    return ssh_manager.configure(
-        host=req.host, port=req.port, username=req.username, auth_method=req.auth_method,
-        password=req.password, key_path=req.key_path, slitho_python=req.slitho_python,
-        omp_threads=req.omp_threads, resolution_xy_nm=req.resolution_xy_nm,
-    )
+    try:
+        return ssh_manager.configure(
+            host=req.host, port=req.port, username=req.username, auth_method=req.auth_method,
+            password=req.password, key_path=req.key_path, slitho_python=req.slitho_python,
+            omp_threads=req.omp_threads, resolution_xy_nm=req.resolution_xy_nm,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.post("/api/ssh/clear-password")
@@ -745,11 +846,14 @@ def api_ssh_clear_password() -> Dict[str, Any]:
 @app.post("/api/ssh/bootstrap")
 def api_ssh_bootstrap(req: Optional[SSHConfigureRequest] = None) -> Dict[str, Any]:
     if req is not None:
-        ssh_manager.configure(
-            host=req.host, port=req.port, username=req.username, auth_method=req.auth_method,
-            password=req.password, key_path=req.key_path, slitho_python=req.slitho_python,
-            omp_threads=req.omp_threads, resolution_xy_nm=req.resolution_xy_nm,
-        )
+        try:
+            ssh_manager.configure(
+                host=req.host, port=req.port, username=req.username, auth_method=req.auth_method,
+                password=req.password, key_path=req.key_path, slitho_python=req.slitho_python,
+                omp_threads=req.omp_threads, resolution_xy_nm=req.resolution_xy_nm,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
     res = ssh_manager.bootstrap_worker()
     if not res.get("connected"):
         raise HTTPException(status_code=502, detail=res.get("error", "SSH bootstrap failed"))
@@ -788,20 +892,16 @@ def api_server_gui_handoff(req: GuiHandoffRequest) -> Dict[str, Any]:
     opt_dict = req.optics.model_dump(exclude_none=True) if req.optics else None
     if opt_dict:
         opt_dict.pop("template_slo", None)
-    layout = resolve_layout(req.layout_id, opt_dict)
+    try:
+        layout = resolve_layout(req.layout_id, opt_dict)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
     recipe = OPCRecipe.from_dict(req.recipe) if req.recipe else OPCRecipe()
     rects = apply_opc_recipe(layout, recipe)
 
-    # Generate interactive GUI-enabled S-Litho Python script (WITHOUT --no-gui!)
-    script = generate_slitho_script(layout, [r.to_dict() for r in rects]).replace(
-        "['slitho', '--no-gui', '--adapt-omp', '8']",
-        "['slitho', '--adapt-omp', '8']",
-    ).replace(
-        "    finally:\n        sl.appTerminateAll()",
-        "        input('Synopsys S-Litho GUI is open! Press Enter here when finished to release license...')\n    finally:\n        sl.appTerminateAll()",
-    )
+    script = generate_slitho_script(layout, [r.to_dict() for r in rects], gui=True)
     remote_script = ssh_manager.upload_text_file(script, "open_in_slitho_gui.py")
-    moba_cmd = f"/opt/synopsys/slitho/Y-2026.06/bin/slitho_python3 {remote_script}"
+    moba_cmd = f"{shlex.quote(ssh_manager.profile.slitho_python)} {shlex.quote(remote_script)}"
     console_bus.emit("S-LITHO", f"GUI Handoff ready! Run in MobaXterm X11: {moba_cmd}", level="ok")
     return {"ok": True, "remote_script": remote_script, "mobaxterm_command": moba_cmd}
 
@@ -822,6 +922,8 @@ async def api_import_gds(
     wavelength_nm: float = Form(405.0),
     na: float = Form(0.40),
     dose_nominal: float = Form(45.0),
+    immersion_index: float = Form(1.0),
+    source_type: str = Form("conventional"),
 ) -> Dict[str, Any]:
     raw = await file.read()
     if not raw or len(raw) > 25 * 1024 * 1024:
@@ -831,11 +933,13 @@ async def api_import_gds(
         spec, meta = parse_gds_bytes(
             raw, name=label, target_layer=layer, window_nm_override=window_nm,
             wavelength_nm=wavelength_nm, na=na, dose_nominal=dose_nominal,
+            immersion_index=immersion_index, source_type=source_type,
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"GDS parse failed: {exc}")
 
-    CUSTOM_LAYOUTS[spec.id] = spec
+    with _CUSTOM_LAYOUTS_LOCK:
+        CUSTOM_LAYOUTS[spec.id] = spec
     _save_custom_layouts()
     console_bus.emit("DATA", f"Imported GDS '{spec.name}' ({meta['rect_count']} shapes, layer {meta['chosen_layer']}, {meta['detected_outer_corners']} outer corners)", level="ok")
     return {"ok": True, "layout": {**spec.to_summary(), "is_custom": True}, "meta": meta, "layouts": all_layout_summaries()}
@@ -851,6 +955,8 @@ async def api_import_image(
     wavelength_nm: float = Form(405.0),
     na: float = Form(0.40),
     dose_nominal: float = Form(45.0),
+    immersion_index: float = Form(1.0),
+    source_type: str = Form("conventional"),
 ) -> Dict[str, Any]:
     raw = await file.read()
     if not raw or len(raw) > 15 * 1024 * 1024:
@@ -860,11 +966,13 @@ async def api_import_image(
         spec, meta = parse_image_bytes(
             raw, name=label, window_nm=window_nm, threshold=threshold, invert=invert,
             wavelength_nm=wavelength_nm, na=na, dose_nominal=dose_nominal,
+            immersion_index=immersion_index, source_type=source_type,
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Image import failed: {exc}")
 
-    CUSTOM_LAYOUTS[spec.id] = spec
+    with _CUSTOM_LAYOUTS_LOCK:
+        CUSTOM_LAYOUTS[spec.id] = spec
     _save_custom_layouts()
     console_bus.emit("DATA", f"Imported image '{spec.name}' ({meta['rect_count']} rects, {meta['detected_outer_corners']} outer corners)", level="ok")
     return {"ok": True, "layout": {**spec.to_summary(), "is_custom": True}, "meta": meta, "layouts": all_layout_summaries()}
@@ -878,11 +986,13 @@ def api_layout_from_canvas(req: CustomCanvasLayoutRequest) -> Dict[str, Any]:
             wavelength_nm=req.wavelength_nm, na=req.na, dose_nominal=req.dose_nominal,
             defocus_delta_nm=req.defocus_delta_nm, dose_delta_pct=req.dose_delta_pct,
             epe_spec_nm=req.epe_spec_nm,
+            immersion_index=req.immersion_index, source_type=req.source_type,
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    CUSTOM_LAYOUTS[spec.id] = spec
+    with _CUSTOM_LAYOUTS_LOCK:
+        CUSTOM_LAYOUTS[spec.id] = spec
     _save_custom_layouts()
     console_bus.emit("DATA", f"Created custom drawn layout '{spec.name}' ({len(spec.rects)} shapes)", level="ok")
     return {"ok": True, "layout": {**spec.to_summary(), "is_custom": True}, "layouts": all_layout_summaries()}
@@ -890,9 +1000,10 @@ def api_layout_from_canvas(req: CustomCanvasLayoutRequest) -> Dict[str, Any]:
 
 @app.delete("/api/layouts/{layout_id}")
 def api_delete_layout(layout_id: str) -> Dict[str, Any]:
-    if layout_id not in CUSTOM_LAYOUTS:
-        raise HTTPException(status_code=404, detail="Custom layout not found.")
-    del CUSTOM_LAYOUTS[layout_id]
+    with _CUSTOM_LAYOUTS_LOCK:
+        if layout_id not in CUSTOM_LAYOUTS:
+            raise HTTPException(status_code=404, detail="Custom layout not found.")
+        del CUSTOM_LAYOUTS[layout_id]
     _save_custom_layouts()
     return {"ok": True, "layouts": all_layout_summaries()}
 
@@ -928,7 +1039,8 @@ def api_simulate(req: SimulateRequest) -> Dict[str, Any]:
 
     exports_dict: Optional[Dict[str, str]] = None
     if req.generate_exports:
-        run_id = f"sim_{layout.id}_{int(time.time())}"
+        safe_lid = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(layout.id or "sim")).strip("_")[:64] or "sim"
+        run_id = f"sim_{safe_lid}_{int(time.time())}_{uuid.uuid4().hex[:6]}"
         write_gds(EXPORTS_DIR / f"{run_id}.gds", sim.mask_rects, target_rects=layout.rects)
         (EXPORTS_DIR / f"{run_id}_verify_slitho.py").write_text(
             generate_slitho_script(layout, [r.to_dict() for r in sim.mask_rects]),
@@ -1095,6 +1207,17 @@ def api_optimize(req: OptimizeRequest) -> Dict[str, Any]:
     return _pack_opt_result(layout, res)
 
 
+class _CombinedCancelEvent:
+    """Signals cancellation when either a per-request disconnect OR global Stop button fires."""
+
+    def __init__(self, local_evt: threading.Event, global_evt: threading.Event):
+        self._local = local_evt
+        self._global = global_evt
+
+    def is_set(self) -> bool:
+        return self._local.is_set() or self._global.is_set()
+
+
 @app.post("/api/optimize/stream")
 def api_optimize_stream(req: OptimizeRequest):
     """Stream LIVE step-by-step silicon panels, metrics, and agent decisions as NDJSON!"""
@@ -1105,12 +1228,32 @@ def api_optimize_stream(req: OptimizeRequest):
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 
-    frame_q: queue.Queue = queue.Queue()
+    frame_q: queue.Queue = queue.Queue(maxsize=64)
     _ACTIVE_OPT_CANCEL.clear()
+    req_cancel = threading.Event()
+    combined_cancel = _CombinedCancelEvent(req_cancel, _ACTIVE_OPT_CANCEL)
     png_stride = max(1, int(req.iterations) // 25)
     step_counter = {"n": 0}
 
+    def _put_frame(item: Dict[str, Any], must_deliver: bool = False) -> None:
+        if req_cancel.is_set() and not must_deliver:
+            return
+        try:
+            frame_q.put_nowait(item)
+        except queue.Full:
+            if must_deliver:
+                try:
+                    frame_q.get_nowait()
+                except queue.Empty:
+                    pass
+                try:
+                    frame_q.put_nowait(item)
+                except queue.Full:
+                    pass
+
     def _on_progress(step: OptimizationStep, sim: Optional[SimOutput] = None) -> None:
+        if req_cancel.is_set():
+            return
         step_counter["n"] += 1
         want_png = (sim is not None) and (
             req.iterations <= 25 or step.accepted or step_counter["n"] <= 2 or (step_counter["n"] % png_stride == 0)
@@ -1120,24 +1263,28 @@ def api_optimize_stream(req: OptimizeRequest):
             "step": step.to_dict(),
             "panels": _render_panels(sim) if want_png else None,
         }
-        frame_q.put(frame)
+        _put_frame(frame, must_deliver=False)
 
     def _worker() -> None:
         try:
-            res = _execute_solver(req, layout, template_slo, on_progress=_on_progress, cancel_event=_ACTIVE_OPT_CANCEL)
-            frame_q.put({"type": "done", "result": _pack_opt_result(layout, res)})
+            res = _execute_solver(req, layout, template_slo, on_progress=_on_progress, cancel_event=combined_cancel)
+            if not req_cancel.is_set():
+                _put_frame({"type": "done", "result": _pack_opt_result(layout, res)}, must_deliver=True)
         except Exception as exc:
             console_bus.emit("AGENT", f"Optimization error: {exc}", level="error")
-            frame_q.put({"type": "error", "detail": str(exc)})
+            _put_frame({"type": "error", "detail": str(exc)}, must_deliver=True)
 
     threading.Thread(target=_worker, daemon=True).start()
 
     def _gen():
-        while True:
-            item = frame_q.get()
-            yield json.dumps(item) + "\n"
-            if item["type"] in ("done", "error"):
-                break
+        try:
+            while True:
+                item = frame_q.get()
+                yield json.dumps(item) + "\n"
+                if item["type"] in ("done", "error"):
+                    break
+        finally:
+            req_cancel.set()
 
     return StreamingResponse(_gen(), media_type="application/x-ndjson")
 
@@ -1170,7 +1317,8 @@ def api_compact_run(req: CompactRunRequest) -> Dict[str, Any]:
             b_sim, o_sim, meta = openilt_engine.run_openilt(
                 layout, iterations=max(4, min(req.openilt_iterations, 25)), prefer_remote=req.openilt_prefer_remote
             )
-            run_id = f"openilt_{layout.id}_{int(time.time())}"
+            safe_lid = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(layout.id or "openilt")).strip("_")[:64] or "openilt"
+            run_id = f"openilt_{safe_lid}_{int(time.time())}_{uuid.uuid4().hex[:6]}"
             gds_path = EXPORTS_DIR / f"{run_id}.gds"
             write_gds(gds_path, o_sim.mask_rects, target_rects=layout.rects)
             results.append({
@@ -1212,7 +1360,10 @@ def api_self_improve(req: SelfImproveRequest) -> Dict[str, Any]:
             engine=engine, layout_ids=req.layout_ids,
             num_generations=max(1, min(req.num_generations, 8)),
             iters_per_layout=max(1, min(req.iters_per_layout, 6)),
+            layout_resolver=resolve_layout,
         )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc))
 
@@ -1258,7 +1409,8 @@ def api_load_project(project_id: str) -> Dict[str, Any]:
     lay_d = doc.get("layout")
     if lay_d and lay_d.get("id") not in BENCHMARK_LAYOUTS:
         spec = _deserialize_layout(lay_d)
-        CUSTOM_LAYOUTS[spec.id] = spec
+        with _CUSTOM_LAYOUTS_LOCK:
+            CUSTOM_LAYOUTS[spec.id] = spec
         _save_custom_layouts()
     return {"ok": True, "project": doc, "layouts": all_layout_summaries()}
 
@@ -1270,27 +1422,29 @@ def api_delete_project(project_id: str) -> Dict[str, Any]:
     return {"ok": True, "projects": project_store.list_projects()}
 
 
+def _resolve_export_file(run_id: str, suffix: str) -> tuple[str, Path]:
+    safe_id = _safe_token(run_id, "run_id")
+    path = (EXPORTS_DIR / f"{safe_id}{suffix}").resolve()
+    if not path.is_relative_to(EXPORTS_DIR.resolve()) or not path.is_file():
+        raise HTTPException(status_code=404, detail="Requested export not found")
+    return safe_id, path
+
+
 @app.get("/api/export/{run_id}/gds")
 def api_export_gds(run_id: str):
-    path = EXPORTS_DIR / f"{run_id}.gds"
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="GDS export not found")
-    return FileResponse(str(path), filename=f"{run_id}.gds", media_type="application/octet-stream")
+    safe_id, path = _resolve_export_file(run_id, ".gds")
+    return FileResponse(str(path), filename=f"{safe_id}.gds", media_type="application/octet-stream")
 
 
 @app.get("/api/export/{run_id}/slitho_script")
 def api_export_script(run_id: str):
-    path = EXPORTS_DIR / f"{run_id}_verify_slitho.py"
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="S-Litho script not found")
+    _, path = _resolve_export_file(run_id, "_verify_slitho.py")
     return PlainTextResponse(path.read_text(encoding="utf-8"), media_type="text/x-python")
 
 
 @app.get("/api/export/{run_id}/report", response_class=HTMLResponse)
 def api_export_report(run_id: str):
-    path = EXPORTS_DIR / f"{run_id}_report.html"
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="HTML report not found")
+    _, path = _resolve_export_file(run_id, "_report.html")
     return HTMLResponse(path.read_text(encoding="utf-8"))
 
 
@@ -1581,6 +1735,8 @@ async def api_batch_upload_many(
     invert: bool = Form(False),
 ) -> Dict[str, Any]:
     """Upload multiple .gds, .glp, .png, or .bmp masks at once for an overnight batch queue."""
+    if len(files) > 100:
+        raise HTTPException(status_code=400, detail="Maximum 100 mask files per batch upload.")
     imported = []
     errors = []
     safe_win = float(window_nm) if (200.0 <= float(window_nm) <= 12000.0) else 3200.0
@@ -1592,13 +1748,18 @@ async def api_batch_upload_many(
             raw = await f.read()
             if not raw:
                 raise ValueError("Empty file")
+            is_gds_or_glp = ext in (".gds", ".gds2", ".gdsii", ".glp")
+            max_bytes = 25 * 1024 * 1024 if is_gds_or_glp else 15 * 1024 * 1024
+            if len(raw) > max_bytes:
+                raise ValueError(f"File exceeds {max_bytes // (1024 * 1024)} MB safety limit")
             if ext in (".gds", ".gds2", ".gdsii"):
                 spec, meta = parse_gds_bytes(raw, name=stem, window_nm_override=safe_win)
             elif ext == ".glp":
                 spec, meta = parse_glp_text(raw.decode("utf-8", errors="ignore"), name=stem, window_nm=safe_win)
             else:
                 spec, meta = parse_image_bytes(raw, name=stem, window_nm=safe_win, invert=invert)
-            CUSTOM_LAYOUTS[spec.id] = spec
+            with _CUSTOM_LAYOUTS_LOCK:
+                CUSTOM_LAYOUTS[spec.id] = spec
             imported.append({"id": spec.id, "name": spec.name, "rects": meta.get("rect_count", len(spec.rects))})
         except Exception as exc:
             errors.append({"file": fname, "error": str(exc)})
@@ -1646,49 +1807,63 @@ def api_batch_start(req: BatchStartRequest) -> Dict[str, Any]:
 
 @app.get("/api/batch/{batch_id}")
 def api_batch_get(batch_id: str) -> Dict[str, Any]:
+    safe_bid = _safe_token(batch_id, "batch_id")
     try:
-        return {"ok": True, "batch": batch_manager.get_batch(batch_id)}
+        return {"ok": True, "batch": batch_manager.get_batch(safe_bid)}
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 
 
 @app.post("/api/batch/{batch_id}/pause")
 def api_batch_pause(batch_id: str) -> Dict[str, Any]:
-    return {"ok": True, "batch": batch_manager.pause_batch(batch_id)}
+    safe_bid = _safe_token(batch_id, "batch_id")
+    try:
+        return {"ok": True, "batch": batch_manager.pause_batch(safe_bid)}
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
 
 
 @app.post("/api/batch/{batch_id}/resume")
 def api_batch_resume(batch_id: str) -> Dict[str, Any]:
+    safe_bid = _safe_token(batch_id, "batch_id")
     try:
-        return {"ok": True, "batch": batch_manager.resume_batch(batch_id)}
+        return {"ok": True, "batch": batch_manager.resume_batch(safe_bid)}
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=409, detail=str(exc))
 
 
 @app.post("/api/batch/{batch_id}/stop")
 def api_batch_stop(batch_id: str) -> Dict[str, Any]:
-    return {"ok": True, "batch": batch_manager.stop_batch(batch_id)}
+    safe_bid = _safe_token(batch_id, "batch_id")
+    try:
+        return {"ok": True, "batch": batch_manager.stop_batch(safe_bid)}
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
 
 
 @app.get("/api/batch/{batch_id}/csv")
 def api_batch_csv(batch_id: str):
-    fp = batch_manager._batch_dir(batch_id) / "summary.csv"
-    if not fp.exists():
+    safe_bid = _safe_token(batch_id, "batch_id")
+    fp = (batch_manager._batch_dir(safe_bid) / "summary.csv").resolve()
+    if not fp.is_relative_to(BATCHES_DIR.resolve()) or not fp.is_file():
         raise HTTPException(status_code=404, detail="Batch CSV not found")
-    return FileResponse(str(fp), filename=f"{batch_id}_morning_summary.csv", media_type="text/csv")
+    return FileResponse(str(fp), filename=f"{safe_bid}_morning_summary.csv", media_type="text/csv")
 
 
 @app.get("/api/batch/{batch_id}/report", response_class=HTMLResponse)
 def api_batch_report(batch_id: str):
-    bdir = batch_manager._batch_dir(batch_id)
-    fp = bdir / "morning_report.html"
-    if not fp.exists():
+    safe_bid = _safe_token(batch_id, "batch_id")
+    bdir = batch_manager._batch_dir(safe_bid)
+    fp = (bdir / "morning_report.html").resolve()
+    if not fp.is_relative_to(BATCHES_DIR.resolve()) or not fp.is_file():
         raise HTTPException(status_code=404, detail="Batch HTML report not found")
     # Auto-hydrate legacy pulled server batches missing rendered panels or eval counts
     try:
-        st = batch_manager.get_batch(batch_id)
+        st = batch_manager.get_batch(safe_bid)
         if st.get("pulled_from_server") and (not (bdir / "panels.json").exists() or not st.get("telemetry")):
-            _hydrate_pulled_server_batch(batch_id, st)
+            _hydrate_pulled_server_batch(safe_bid, st)
     except Exception:
         pass
     return HTMLResponse(fp.read_text(encoding="utf-8"))
@@ -1696,12 +1871,13 @@ def api_batch_report(batch_id: str):
 
 @app.get("/api/batch/{batch_id}/zip")
 def api_batch_zip(batch_id: str):
+    safe_bid = _safe_token(batch_id, "batch_id")
     try:
-        data = batch_manager.build_zip_bytes(batch_id, EXPORTS_DIR)
+        data = batch_manager.build_zip_bytes(safe_bid, EXPORTS_DIR)
         return Response(
             content=data,
             media_type="application/zip",
-            headers={"Content-Disposition": f'attachment; filename="{batch_id}_morning_pack.zip"'},
+            headers={"Content-Disposition": f'attachment; filename="{safe_bid}_morning_pack.zip"'},
         )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
@@ -1854,11 +2030,13 @@ def api_batch_remote_start(req: BatchStartRequest) -> Dict[str, Any]:
     if not layouts_ser:
         raise HTTPException(status_code=400, detail="No valid layouts found.")
 
-    batch_id = f"srv_batch_{int(time.time())}"
+    batch_id = f"srv_batch_{int(time.time())}_{uuid.uuid4().hex[:6]}"
+    prof = ssh_manager.profile
     spec_doc = {
         "batch_id": batch_id,
         "name": req.name.strip() or f"Server Overnight ({len(layouts_ser)} masks)",
         "iterations": max(1, min(int(req.iterations), 5000)),
+        "omp_threads": max(1, min(int(prof.omp_threads), 8)),
         "max_hours": max(0.1, min(float(req.max_hours), 48.0)),
         "auto_exposure_per_mask": bool(req.auto_exposure_per_mask),
         "early_stop_patience": 25,
@@ -1866,35 +2044,54 @@ def api_batch_remote_start(req: BatchStartRequest) -> Dict[str, Any]:
         "layouts": layouts_ser,
     }
     try:
-        prof = ssh_manager.profile
-        rc_h, out_h, err_h = ssh_manager.exec_command("echo $HOME", timeout=10.0, log_cmd=False)
-        home_dir = (out_h.strip().splitlines()[0] if rc_h == 0 and out_h.strip() else f"/home/{prof.username}").rstrip("/")
-        remote_dir = f"{home_dir}/autolitho/batches/{batch_id}"
-        rc, _, err = ssh_manager.exec_command(f"mkdir -p {remote_dir}", timeout=10.0, log_cmd=False)
-        if rc != 0:
-            raise RuntimeError(f"Could not create remote batch dir: {err}")
-
-        # Upload daemon script + batch_spec.json over SFTP
+        # Reuse ONE Paramiko SSH connection for $HOME resolution, mkdir, SFTP upload, and detached nohup launch!
         client = ssh_manager._open_client(timeout=12.0)
         try:
+            _, out_ch, err_ch = client.exec_command("echo __HOME__=$HOME", timeout=10.0)
+            out_h = out_ch.read().decode("utf-8", errors="replace")
+            rc_h = out_ch.channel.recv_exit_status()
+            home_dir = ""
+            if rc_h == 0:
+                for ln in out_h.splitlines():
+                    if ln.startswith("__HOME__="):
+                        home_dir = ln.split("=", 1)[1].strip().rstrip("/")
+                        break
+            if not home_dir:
+                raise RuntimeError("Could not resolve remote $HOME directory.")
+            remote_dir = posixpath.join(home_dir, "autolitho", "batches", batch_id)
+            _, mk_out, mk_err = client.exec_command(f"mkdir -p {shlex.quote(remote_dir)}", timeout=10.0)
+            mk_rc = mk_out.channel.recv_exit_status()
+            if mk_rc != 0:
+                raise RuntimeError(f"Could not create remote batch dir: {mk_err.read().decode('utf-8', errors='replace')}")
+
+            # Upload daemon script + batch_spec.json over SFTP
             sftp = client.open_sftp()
             try:
-                with sftp.file(f"{remote_dir}/batch_daemon.py", "w") as f:
+                with sftp.file(posixpath.join(remote_dir, "batch_daemon.py"), "w") as f:
                     f.write(BATCH_DAEMON_PATH.read_text(encoding="utf-8").replace("\r\n", "\n"))
-                with sftp.file(f"{remote_dir}/batch_spec.json", "w") as f:
+                with sftp.file(posixpath.join(remote_dir, "batch_spec.json"), "w") as f:
                     f.write(json.dumps(spec_doc, indent=2))
             finally:
                 sftp.close()
+
+            daemon_py_q = shlex.quote(posixpath.join(remote_dir, "batch_daemon.py"))
+            spec_json_q = shlex.quote(posixpath.join(remote_dir, "batch_spec.json"))
+            log_q = shlex.quote(posixpath.join(remote_dir, "daemon.log"))
+            pid_q = shlex.quote(posixpath.join(remote_dir, "daemon.pid"))
+            launch_cmd = (
+                f"nohup {shlex.quote(prof.slitho_python)} {daemon_py_q} {spec_json_q} "
+                f"> {log_q} 2>&1 < /dev/null & echo $! > {pid_q} && cat {pid_q}"
+            )
+            console_bus.emit("SSH", f"{prof.username}@{prof.host} $ {launch_cmd[:137]}")
+            _, l_out, l_err = client.exec_command(launch_cmd, timeout=15.0)
+            out2 = l_out.read().decode("utf-8", errors="replace")
+            err2 = l_err.read().decode("utf-8", errors="replace")
+            rc2 = l_out.channel.recv_exit_status()
+            if rc2 != 0:
+                raise RuntimeError(err2 or out2)
         finally:
             client.close()
 
-        launch_cmd = (
-            f"nohup {prof.slitho_python} {remote_dir}/batch_daemon.py {remote_dir}/batch_spec.json "
-            f"> {remote_dir}/daemon.log 2>&1 < /dev/null & echo $! > {remote_dir}/daemon.pid && cat {remote_dir}/daemon.pid"
-        )
-        rc2, out2, err2 = ssh_manager.exec_command(launch_cmd, timeout=15.0, log_cmd=True)
-        if rc2 != 0:
-            raise RuntimeError(err2 or out2)
         pid = out2.strip().splitlines()[-1] if out2.strip() else "?"
         console_bus.emit("BATCH", f"Detached Linux overnight daemon started on {prof.host} (PID {pid}) -> {remote_dir}. You can close your laptop!", level="ok")
         return {
@@ -1944,9 +2141,10 @@ def api_batch_remote_list() -> Dict[str, Any]:
 
 @app.post("/api/batch/remote/{batch_id}/stop")
 def api_batch_remote_stop(batch_id: str) -> Dict[str, Any]:
-    safe = "".join(ch for ch in batch_id if ch.isalnum() or ch in ("_", "-"))
+    safe = _safe_token(batch_id, "batch_id")
     try:
-        ssh_manager.exec_command(f"touch ~/autolitho/batches/{safe}/stop.flag", timeout=10.0, log_cmd=True)
+        flag_rel = shlex.quote(f"autolitho/batches/{safe}/stop.flag")
+        ssh_manager.exec_command(f'touch "$HOME/"{flag_rel}', timeout=10.0, log_cmd=True)
         console_bus.emit("BATCH", f"Sent clean stop.flag to detached server batch '{safe}'.", level="warn")
         return {"ok": True, "batch_id": safe}
     except Exception as exc:
@@ -2190,15 +2388,16 @@ def _hydrate_pulled_server_batch(batch_id: str, local_batch: Dict[str, Any]) -> 
     except OSError:
         pass
     local_batch["telemetry"] = {
-        "omp_threads": 8,
+        "omp_threads": int((spec or {}).get("omp_threads") or 8),
         "rapl_active_watts": 136.7,
         "rapl_idle_watts": 60.0,
         "wall_plug_factor": 1.45,
         "disk_kb": disk_kb,
-        "hardware": "Dual Intel Xeon Gold 5218 (64T · 124 GiB RAM · --adapt-omp 8)",
-        "power_source": "Measured Intel RAPL (/sys/class/powercap/intel-rapl): 136.7 W active CPU+DRAM, ~76.7 W incremental above ~60 W idle",
+        "hardware": f"Remote Linux Synopsys S-Litho Server (--adapt-omp {int((spec or {}).get('omp_threads') or 8)})",
+        "power_source": "Estimated server power (~137 W active CPU+DRAM, ~77 W incremental above ~60 W idle)",
     }
     batch_manager._panel_cache[batch_id] = panels_map
+    batch_manager._panels_dirty.add(batch_id)
     batch_manager._save_state(local_batch)
     return local_batch
 
@@ -2206,28 +2405,41 @@ def _hydrate_pulled_server_batch(batch_id: str, local_batch: Dict[str, Any]) -> 
 @app.post("/api/batch/remote/{batch_id}/pull")
 def api_batch_remote_pull(batch_id: str) -> Dict[str, Any]:
     """Pull a detached Linux server overnight batch (state.json, summary.csv, and all *_opt.gds files) directly into the local app!"""
-    safe = "".join(ch for ch in batch_id if ch.isalnum() or ch in ("_", "-"))
-    if not safe:
-        raise HTTPException(status_code=400, detail="Invalid batch_id")
+    safe = _safe_token(batch_id, "batch_id")
     try:
-        rc_h, out_h, _ = ssh_manager.exec_command("echo $HOME", timeout=10.0, log_cmd=False)
-        home_dir = (out_h.strip().splitlines()[0] if rc_h == 0 and out_h.strip() else "").rstrip("/")
-        if not home_dir:
-            raise RuntimeError("Could not resolve remote $HOME directory.")
-        remote_dir = f"{home_dir}/autolitho/batches/{safe}"
-        local_dir = BATCHES_DIR / safe
+        local_dir = (BATCHES_DIR / safe).resolve()
+        if not local_dir.is_relative_to(BATCHES_DIR.resolve()):
+            raise HTTPException(status_code=400, detail="Invalid batch_id")
         local_dir.mkdir(parents=True, exist_ok=True)
 
         pulled_gds: List[str] = []
         client = ssh_manager._open_client(timeout=15.0)
         try:
+            _, out_ch, _ = client.exec_command("echo __HOME__=$HOME", timeout=10.0)
+            out_h = out_ch.read().decode("utf-8", errors="replace")
+            rc_h = out_ch.channel.recv_exit_status()
+            home_dir = ""
+            if rc_h == 0:
+                for ln in out_h.splitlines():
+                    if ln.startswith("__HOME__="):
+                        home_dir = ln.split("=", 1)[1].strip().rstrip("/")
+                        break
+            if not home_dir:
+                raise RuntimeError("Could not resolve remote $HOME directory.")
+            remote_dir = posixpath.join(home_dir, "autolitho", "batches", safe)
+
             sftp = client.open_sftp()
             try:
                 entries = sftp.listdir(remote_dir)
                 for fname in entries:
+                    # Reject path traversal characters including Windows backslashes on remote Linux filenames
+                    if not fname or "/" in fname or "\\" in fname or ".." in fname:
+                        continue
                     if fname.endswith((".json", ".csv", ".gds", ".log")):
-                        rpath = f"{remote_dir}/{fname}"
-                        lpath = local_dir / fname
+                        rpath = posixpath.join(remote_dir, fname)
+                        lpath = (local_dir / fname).resolve()
+                        if not lpath.is_relative_to(local_dir):
+                            continue
                         sftp.get(rpath, str(lpath))
                         if fname.endswith(".gds"):
                             pulled_gds.append(fname)
@@ -2244,19 +2456,24 @@ def api_batch_remote_pull(batch_id: str) -> Dict[str, Any]:
         # Normalize detached Linux daemon state into AutoLitho's native BatchManager format so Morning Report, CSV, ZIP & Inspector work identically!
         norm_items: List[Dict[str, Any]] = []
         for idx, it in enumerate(raw_st.get("items", [])):
-            lid = str(it.get("layout_id") or f"mask_{idx}")
-            run_id = f"{safe}_{lid}"
-            gds_src_name = Path(str(it.get("gds_path") or "")).name
-            if gds_src_name and (local_dir / gds_src_name).exists():
-                dst_gds = EXPORTS_DIR / f"{run_id}.gds"
-                dst_gds.write_bytes((local_dir / gds_src_name).read_bytes())
+            raw_lid = str(it.get("layout_id") or f"mask_{idx}")
+            safe_lid = re.sub(r"[^a-zA-Z0-9_-]+", "_", raw_lid).strip("_")[:64] or f"mask_{idx}"
+            run_id = f"{safe}_{safe_lid}"
+            raw_gds_name = Path(str(it.get("gds_path") or "")).name
+            gds_src_name = raw_gds_name if (raw_gds_name.endswith(".gds") and "/" not in raw_gds_name and "\\" not in raw_gds_name and ".." not in raw_gds_name) else ""
+            src_gds_path = (local_dir / gds_src_name).resolve() if gds_src_name else None
+            has_gds = bool(src_gds_path and src_gds_path.is_relative_to(local_dir) and src_gds_path.is_file())
+            if has_gds and src_gds_path is not None:
+                dst_gds = (EXPORTS_DIR / f"{run_id}.gds").resolve()
+                if dst_gds.is_relative_to(EXPORTS_DIR.resolve()):
+                    dst_gds.write_bytes(src_gds_path.read_bytes())
             b_sc = it.get("base_epe_score")
             o_sc = it.get("opt_epe_score")
             gain = it.get("gain_pct")
             norm_items.append({
                 "index": idx,
-                "layout_id": lid,
-                "layout_name": str(it.get("layout_name") or lid),
+                "layout_id": raw_lid,
+                "layout_name": str(it.get("layout_name") or raw_lid),
                 "solver": "gwo_opc (server)",
                 "engine_mode": "slitho",
                 "status": it.get("status", "pending"),
@@ -2271,8 +2488,8 @@ def api_batch_remote_pull(batch_id: str) -> Dict[str, Any]:
                 "base_pvb_pct": 0.0,
                 "opt_pvb_pct": 0.0,
                 "runtime_sec": float(it.get("runtime_sec") or 0.0),
-                "run_id": run_id if gds_src_name and (local_dir / gds_src_name).exists() else "",
-                "gds_file": gds_src_name,
+                "run_id": run_id if has_gds else "",
+                "gds_file": gds_src_name if has_gds else "",
                 "best_recipe": it.get("best_recipe") or {},
                 "total_evals": int(it.get("total_evals") or 0),
                 "optics_used": it.get("optics_used") or {},
@@ -2305,19 +2522,24 @@ def api_batch_remote_pull(batch_id: str) -> Dict[str, Any]:
 
 class LoadPulledGdsRequest(BaseModel):
     gds_file: str
-    window_nm: float = 3200.0
+    window_nm: Optional[float] = None
 
 
 @app.post("/api/batch/remote/{batch_id}/load-gds")
 def api_batch_load_pulled_gds(batch_id: str, req: LoadPulledGdsRequest) -> Dict[str, Any]:
     """Import a pulled server *_opt.gds mask directly into My Masks so the user can inspect it in Work!"""
-    safe = "".join(ch for ch in batch_id if ch.isalnum() or ch in ("_", "-"))
-    fname = Path(req.gds_file).name
-    fp = BATCHES_DIR / safe / fname
-    if not fp.exists():
+    safe = _safe_token(batch_id, "batch_id")
+    raw_gf = req.gds_file or ""
+    fname = Path(raw_gf).name
+    if not fname or not fname.lower().endswith(".gds") or "/" in raw_gf or "\\" in raw_gf or ".." in raw_gf:
+        raise HTTPException(status_code=400, detail="Invalid pulled GDS filename.")
+    batch_root = (BATCHES_DIR / safe).resolve()
+    fp = (batch_root / fname).resolve()
+    if not fp.is_relative_to(batch_root) or not fp.is_file():
         raise HTTPException(status_code=404, detail=f"Pulled GDS '{fname}' not found — click Pull to App first.")
     spec, meta = parse_gds_bytes(fp.read_bytes(), name=f"{fname.replace('.gds', '')} ({safe[-6:]})", window_nm_override=req.window_nm)
-    CUSTOM_LAYOUTS[spec.id] = spec
+    with _CUSTOM_LAYOUTS_LOCK:
+        CUSTOM_LAYOUTS[spec.id] = spec
     _save_custom_layouts()
     console_bus.emit("DATA", f"Loaded pulled overnight mask '{spec.name}' into My Masks ({meta.get('rect_count', len(spec.rects))} shapes).", level="ok")
     return {"ok": True, "layout": {**spec.to_summary(), "is_custom": True}, "layouts": all_layout_summaries()}
@@ -2328,37 +2550,41 @@ class NotifyRequest(BaseModel):
     message: str = "Simulation complete."
 
 
+_STATIC_TOAST_PS = (
+    "$ErrorActionPreference='SilentlyContinue';"
+    "$t = $env:AL_TOAST_TITLE; $m = $env:AL_TOAST_MSG;"
+    "try {"
+    "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null;"
+    "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null;"
+    "$tx = [System.Security.SecurityElement]::Escape($t);"
+    "$mx = [System.Security.SecurityElement]::Escape($m);"
+    "$xml = New-Object Windows.Data.Xml.Dom.XmlDocument;"
+    "$xml.LoadXml(\"<toast><visual><binding template='ToastText02'><text id='1'>$tx</text><text id='2'>$mx</text></binding></visual></toast>\");"
+    "$toast = [Windows.UI.Notifications.ToastNotification]::new($xml);"
+    "$appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe';"
+    "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast);"
+    "} catch {"
+    "Add-Type -AssemblyName System.Windows.Forms;"
+    "$n = New-Object System.Windows.Forms.NotifyIcon;"
+    "$n.Icon = [System.Drawing.SystemIcons]::Information;"
+    "$n.Visible = $true;"
+    "$n.ShowBalloonTip(4000, $t, $m, [System.Windows.Forms.ToolTipIcon]::Info);"
+    "Start-Sleep -Milliseconds 4200; $n.Dispose();"
+    "}"
+)
+
+
 def _send_windows_toast(title: str, message: str) -> None:
-    """Dispatch a native Windows Notification Center toast (with NotifyIcon fallback) silently in background."""
+    """Dispatch a native Windows Notification Center toast using a static PowerShell script + env vars (zero injection)."""
     if os.name != "nt":
         return
     try:
-        import html as _html
-        t_xml = _html.escape(title[:80])
-        m_xml = _html.escape(message[:220])
-        t_ps = title[:80].replace("'", "''")
-        m_ps = message[:220].replace("'", "''")
-        ps_script = (
-            "$ErrorActionPreference='SilentlyContinue';"
-            "try {"
-            "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null;"
-            "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null;"
-            f"$xml = New-Object Windows.Data.Xml.Dom.XmlDocument; "
-            f"$xml.LoadXml('<toast><visual><binding template=\"ToastText02\"><text id=\"1\">{t_xml}</text><text id=\"2\">{m_xml}</text></binding></visual></toast>'); "
-            "$toast = [Windows.UI.Notifications.ToastNotification]::new($xml); "
-            "$appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe'; "
-            "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast);"
-            "} catch {"
-            "Add-Type -AssemblyName System.Windows.Forms;"
-            "$n = New-Object System.Windows.Forms.NotifyIcon;"
-            "$n.Icon = [System.Drawing.SystemIcons]::Information;"
-            "$n.Visible = $true;"
-            f"$n.ShowBalloonTip(4000, '{t_ps}', '{m_ps}', [System.Windows.Forms.ToolTipIcon]::Info);"
-            "Start-Sleep -Milliseconds 4200; $n.Dispose();"
-            "}"
-        )
+        env = os.environ.copy()
+        env["AL_TOAST_TITLE"] = str(title or "AutoLitho Studio")[:80]
+        env["AL_TOAST_MSG"] = str(message or "")[:220]
         subprocess.Popen(
-            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_script],
+            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", _STATIC_TOAST_PS],
+            env=env,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -2377,21 +2603,32 @@ def api_notify(req: NotifyRequest) -> Dict[str, Any]:
 @app.get("/api/preferences")
 def api_get_preferences() -> Dict[str, Any]:
     """Load persisted UI settings from disk so closing/reopening the desktop app never wipes preferences."""
-    if not UI_PREFS_FILE.exists():
-        return {"ok": True, "prefs": None}
-    try:
-        data = json.loads(UI_PREFS_FILE.read_text(encoding="utf-8"))
-        return {"ok": True, "prefs": data if isinstance(data, dict) else None}
-    except Exception:
-        return {"ok": True, "prefs": None}
+    with _PREFS_LOCK:
+        if not UI_PREFS_FILE.exists():
+            return {"ok": True, "prefs": None}
+        try:
+            data = json.loads(UI_PREFS_FILE.read_text(encoding="utf-8"))
+            return {"ok": True, "prefs": data if isinstance(data, dict) else None}
+        except Exception:
+            return {"ok": True, "prefs": None}
 
 
 @app.post("/api/preferences")
 def api_save_preferences(prefs: Dict[str, Any]) -> Dict[str, Any]:
-    """Persist UI settings safely to DATA_DIR/ui_preferences.json (works across PyWebView ports & restarts)."""
+    """Persist sanitized UI settings atomically to DATA_DIR/ui_preferences.json (strips secrets & caps at 64 KB)."""
+    cleaned = _strip_sensitive_keys(prefs)
+    payload = json.dumps(cleaned, indent=2)
+    if len(payload.encode("utf-8")) > 65536:
+        raise HTTPException(status_code=413, detail="Preferences payload exceeds 64 KB limit.")
     try:
-        UI_PREFS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        UI_PREFS_FILE.write_text(json.dumps(prefs, indent=2), encoding="utf-8")
+        with _PREFS_LOCK:
+            UI_PREFS_FILE.parent.mkdir(parents=True, exist_ok=True)
+            tmp = UI_PREFS_FILE.with_suffix(".json.tmp")
+            try:
+                tmp.write_text(payload, encoding="utf-8")
+                tmp.replace(UI_PREFS_FILE)
+            except OSError:
+                UI_PREFS_FILE.write_text(payload, encoding="utf-8")
         return {"ok": True}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Could not persist preferences: {exc}")

@@ -14,7 +14,7 @@ const state = {
   dragging: false,
   dragStart: null,
   dragCurrent: null,
-  // Compact compare, terminal, experimental PTY & v5 batch/exposure state
+  // Compact compare, terminal, experimental PTY & batch/exposure state
   uiMode: "simple",
   layoutTab: "samples",
   exposurePresets: [],
@@ -23,6 +23,7 @@ const state = {
   lastCompactData: null,
   terminalOpen: false,
   notifyEnabled: true,
+  pendingTemplateSlo: "",
   consoleSource: null,
   ptySocket: null,
 };
@@ -41,11 +42,37 @@ const RECIPE_LABELS = {
 
 const $ = (id) => document.getElementById(id);
 
+const escHtml = (s) =>
+  String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+const safeClassToken = (s) => String(s ?? "").replace(/[^A-Za-z0-9_-]/g, "");
+
+const safeRelUrl = (u) => {
+  const s = String(u ?? "").trim();
+  return s.startsWith("/") && !s.startsWith("//") ? escHtml(s) : "#";
+};
+
+function fmtDeltaPct(v, d = 1) {
+  if (v == null || v === "") return "—";
+  const n = Number(v);
+  if (!Number.isFinite(n)) return "—";
+  if (Math.abs(n) < 0.5 * 10 ** -d) return `${(0).toFixed(d)}%`;
+  return `${n > 0 ? "−" : "+"}${Math.abs(n).toFixed(d)}%`;
+}
+
 async function apiFetch(url, options = {}) {
   const isForm = options.body instanceof FormData;
   const headers = isForm ? {} : { "Content-Type": "application/json" };
   const res = await fetch(url, { headers, ...options });
-  const data = await res.json();
+  const txt = await res.text();
+  let data = {};
+  if (txt) {
+    try {
+      data = JSON.parse(txt);
+    } catch (_) {
+      data = { detail: txt.slice(0, 200) };
+    }
+  }
   if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
   return data;
 }
@@ -142,7 +169,7 @@ function hideOfflineToast() {
   $("offlineToast")?.classList.add("hidden");
 }
 
-const PREFS_KEY = "autolitho_prefs_v64";
+const PREFS_KEY = "autolitho_prefs_v65";
 let _restoringPrefs = false;
 let _prefsSyncTimer = null;
 
@@ -154,7 +181,7 @@ function collectUserPrefs() {
     selectedLayoutId: state.selectedLayoutId,
     layoutTab: state.layoutTab,
     solver: $("solverSelect")?.value || "agentic_opc",
-    iterations: $("iterInput")?.value || "6",
+    iterations: $("iterInput")?.value || "12",
     packSize: $("packInput")?.value || "6",
     usePlaybook: Boolean($("chkPlaybook")?.checked),
     slithoSignoff: Boolean($("chkSlithoSignoff")?.checked),
@@ -173,11 +200,12 @@ function collectUserPrefs() {
       dose_delta_pct: $("optDoseDelta")?.value,
       window_nm: $("optWindow")?.value,
       epe_spec_nm: $("optEpeSpec")?.value,
-      template_slo: $("optTemplateSlo")?.value || "",
+      template_slo: $("optTemplateSlo")?.value || state.pendingTemplateSlo || "",
     },
-    batchIters: $("batchItersInput")?.value || "25",
+    batchIters: $("batchItersInput")?.value || "60",
     batchHours: $("batchHoursInput")?.value || "8",
     batchEngine: $("batchEngineSelect")?.value || "local",
+    batchSolvers: Array.from(document.querySelectorAll(".batch-solver-chk:checked")).map((c) => c.value),
     batchAutoExposure: Boolean($("batchAutoExposure")?.checked),
     batchUsePlaybook: Boolean($("batchUsePlaybook")?.checked),
     notifyEnabled: Boolean(state.notifyEnabled),
@@ -200,18 +228,25 @@ function saveUserPrefs() {
   } catch (_) {}
 }
 
-async function restoreUserPrefs() {
+async function restoreUserPrefs(prefData = null) {
   let p = null;
-  try {
-    const resp = await fetch("/api/preferences");
-    if (resp.ok) {
-      const data = await resp.json();
-      if (data && data.prefs && typeof data.prefs === "object") p = data.prefs;
-    }
-  } catch (_) {}
+  if (prefData && prefData.prefs && typeof prefData.prefs === "object") {
+    p = prefData.prefs;
+  } else {
+    try {
+      const resp = await fetch("/api/preferences");
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data && data.prefs && typeof data.prefs === "object") p = data.prefs;
+      }
+    } catch (_) {}
+  }
   if (!p) {
     try {
-      const raw = localStorage.getItem(PREFS_KEY) || localStorage.getItem("autolitho_prefs_v63");
+      const raw =
+        localStorage.getItem(PREFS_KEY) ||
+        localStorage.getItem("autolitho_prefs_v64") ||
+        localStorage.getItem("autolitho_prefs_v63");
       if (raw) p = JSON.parse(raw);
     } catch (_) {}
   }
@@ -225,7 +260,7 @@ async function restoreUserPrefs() {
     if (p.solver && $("solverSelect")) {
       $("solverSelect").value = p.solver;
       $("packWrap")?.classList.toggle("hidden", p.solver !== "gwo_opc" && p.solver !== "smo_gwo");
-      $("signoffWrap")?.classList.toggle("hidden", p.solver !== "gradient_ilt");
+      $("signoffWrap")?.classList.toggle("hidden", p.solver !== "gradient_ilt" && p.solver !== "openilt_github");
     }
     if (p.iterations && $("iterInput")) $("iterInput").value = p.iterations;
     if (p.packSize && $("packInput")) $("packInput").value = p.packSize;
@@ -234,6 +269,10 @@ async function restoreUserPrefs() {
     if (p.batchIters && $("batchItersInput")) $("batchItersInput").value = p.batchIters;
     if (p.batchHours && $("batchHoursInput")) $("batchHoursInput").value = p.batchHours;
     if (p.batchEngine && $("batchEngineSelect")) $("batchEngineSelect").value = p.batchEngine;
+    if (Array.isArray(p.batchSolvers) && p.batchSolvers.length) {
+      const selSet = new Set(p.batchSolvers);
+      document.querySelectorAll(".batch-solver-chk").forEach((c) => { c.checked = selSet.has(c.value); });
+    }
     if (typeof p.batchAutoExposure === "boolean" && $("batchAutoExposure")) $("batchAutoExposure").checked = p.batchAutoExposure;
     if (typeof p.batchUsePlaybook === "boolean" && $("batchUsePlaybook")) $("batchUsePlaybook").checked = p.batchUsePlaybook;
     if (typeof p.notifyEnabled === "boolean") applyNotifyToggleUI(p.notifyEnabled);
@@ -244,16 +283,19 @@ async function restoreUserPrefs() {
       if (o.immersion_index && $("optImmersion")) $("optImmersion").value = o.immersion_index;
       if (o.source_type && $("optSourceType")) $("optSourceType").value = o.source_type;
       if (o.sigma_outer && $("optSigmaOut")) $("optSigmaOut").value = o.sigma_outer;
-      if (o.sigma_inner && $("optSigmaIn")) $("optSigmaIn").value = o.sigma_inner;
+      if (o.sigma_inner != null && $("optSigmaIn")) $("optSigmaIn").value = o.sigma_inner;
       if (o.pole_angle_deg && $("optPoleAngle")) $("optPoleAngle").value = o.pole_angle_deg;
       if (o.source_rotation_deg != null && $("optSourceRot")) $("optSourceRot").value = o.source_rotation_deg;
       if (o.polarization && $("optPolarization")) $("optPolarization").value = o.polarization;
       if (o.dose_nominal && $("optDose")) $("optDose").value = o.dose_nominal;
-      if (o.defocus_delta_nm && $("optDefocus")) $("optDefocus").value = o.defocus_delta_nm;
-      if (o.dose_delta_pct && $("optDoseDelta")) $("optDoseDelta").value = o.dose_delta_pct;
+      if (o.defocus_delta_nm != null && $("optDefocus")) $("optDefocus").value = o.defocus_delta_nm;
+      if (o.dose_delta_pct != null && $("optDoseDelta")) $("optDoseDelta").value = o.dose_delta_pct;
       if (o.window_nm && $("optWindow")) $("optWindow").value = o.window_nm;
       if (o.epe_spec_nm && $("optEpeSpec")) $("optEpeSpec").value = o.epe_spec_nm;
-      if (o.template_slo && $("optTemplateSlo")) $("optTemplateSlo").value = o.template_slo;
+      if (o.template_slo) {
+        state.pendingTemplateSlo = o.template_slo;
+        if ($("optTemplateSlo")) $("optTemplateSlo").value = o.template_slo;
+      }
     }
     if (p.engineMode === "local" || p.engineMode === "slitho") {
       state.engineMode = p.engineMode;
@@ -434,6 +476,7 @@ async function runSshTestOnly() {
   const fb = $("sshFeedback");
   fb.className = "feedback-box mono muted-xs";
   fb.textContent = "Saving credentials and testing SSH reachability…";
+  if ($("btnSshTest")) $("btnSshTest").disabled = true;
   try {
     await apiFetch("/api/ssh/configure", { method: "POST", body: JSON.stringify(readSshForm()) });
     const info = await apiFetch("/api/server/status");
@@ -449,6 +492,8 @@ async function runSshTestOnly() {
   } catch (err) {
     fb.className = "feedback-box mono err";
     fb.textContent = `Error: ${err.message}`;
+  } finally {
+    if ($("btnSshTest")) $("btnSshTest").disabled = false;
   }
 }
 
@@ -458,15 +503,18 @@ async function refreshTemplates() {
     const list = data.templates || [];
     $("tmplCount").textContent = `${list.length} found`;
     const sel = $("optTemplateSlo");
-    const curVal = sel.value;
-    sel.innerHTML = `<option value="">Default (FIRM_Serif_Correction.slo)</option>`;
+    const curVal = sel.value || state.pendingTemplateSlo || "";
+    sel.innerHTML = `<option value="">Auto-Match (.slo by Wavelength)</option>`;
     for (const t of list) {
       const opt = document.createElement("option");
       opt.value = t.path;
       opt.textContent = `${t.name} (${t.source})`;
       sel.appendChild(opt);
     }
-    if (curVal) sel.value = curVal;
+    if (curVal && list.some((t) => t.path === curVal)) {
+      sel.value = curVal;
+      state.pendingTemplateSlo = "";
+    }
 
     const host = $("templateList");
     if (!list.length) {
@@ -476,18 +524,20 @@ async function refreshTemplates() {
     host.innerHTML = list
       .map(
         (t) => `
-        <div class="ledger-row" style="cursor:pointer" data-slo="${t.path}">
+        <div class="ledger-row" style="cursor:pointer" data-slo="${escHtml(t.path)}">
           <div class="ledger-top">
-            <span class="ledger-act mono">${t.name}</span>
-            <span class="ledger-tag tag-ok">${t.source}</span>
+            <span class="ledger-act mono">${escHtml(t.name)}</span>
+            <span class="ledger-tag tag-ok">${escHtml(t.source)}</span>
           </div>
-          <div class="ledger-nums">${t.path}</div>
+          <div class="ledger-nums">${escHtml(t.path)}</div>
         </div>`
       )
       .join("");
     host.querySelectorAll("[data-slo]").forEach((row) => {
       row.onclick = () => {
         $("optTemplateSlo").value = row.dataset.slo;
+        state.pendingTemplateSlo = "";
+        saveUserPrefs();
         $("sshFeedback").className = "feedback-box mono ok";
         $("sshFeedback").textContent = `Selected S-Litho template: ${row.dataset.slo}`;
       };
@@ -563,20 +613,23 @@ function renderLayoutList() {
     el.className = "layout-item" + (lay.id === state.selectedLayoutId ? " active" : "");
     el.innerHTML = `
       <div>
-        <div class="layout-item-name">${lay.name}</div>
-        <div class="layout-item-sub">${lay.category} · ${lay.window_nm}nm · EPE ≤ ${lay.epe_spec_nm}nm</div>
+        <div class="layout-item-name">${escHtml(lay.name)}</div>
+        <div class="layout-item-sub">${escHtml(lay.category)} · ${escHtml(lay.window_nm)}nm · EPE ≤ ${escHtml(lay.epe_spec_nm)}nm</div>
       </div>
       <div style="display:flex;align-items:center;gap:4px;">
-        ${lay.is_custom ? `<span class="custom-tag">MINE</span><button class="del-layout-btn" title="Remove mask" data-del="${lay.id}">×</button>` : ""}
+        ${lay.is_custom ? `<span class="custom-tag">MINE</span><button class="del-layout-btn" title="Remove mask" data-del="${escHtml(lay.id)}">×</button>` : ""}
       </div>
     `;
     el.onclick = (ev) => {
+      if (state.busy) return;
       if (ev.target.dataset && ev.target.dataset.del) {
         ev.stopPropagation();
         deleteCustomLayout(ev.target.dataset.del);
         return;
       }
       state.selectedLayoutId = lay.id;
+      state.pinnedDimIdx = null;
+      clearFeatureHighlight();
       syncOpticsInputsFromLayout(lay);
       renderLayoutList();
       runManualSim({});
@@ -587,13 +640,14 @@ function renderLayoutList() {
 
 async function deleteCustomLayout(id) {
   try {
-    const res = await apiFetch(`/api/layouts/${id}`, { method: "DELETE" });
+    const res = await apiFetch(`/api/layouts/${encodeURIComponent(id)}`, { method: "DELETE" });
     state.layouts = res.layouts;
     if (state.selectedLayoutId === id && state.layouts.length) {
       state.selectedLayoutId = state.layouts[0].id;
       syncOpticsInputsFromLayout(state.layouts[0]);
     }
     renderLayoutList();
+    populateCompactLayoutSelect();
     runManualSim({});
   } catch (err) {
     setBusy(false, `Could not delete layout: ${err.message}`, true);
@@ -654,10 +708,18 @@ function readRecipeFromInputs() {
 
 function updatePanels(panels) {
   if (!panels) return;
-  $("imgTarget").src = panels.target_png;
-  $("imgMask").src = panels.mask_png;
-  $("imgWafer").src = panels.wafer_png;
-  $("imgError").src = panels.error_png;
+  const pairs = [
+    ["imgTarget", panels.target_png],
+    ["imgMask", panels.mask_png],
+    ["imgWafer", panels.wafer_png],
+    ["imgError", panels.error_png],
+  ];
+  for (const [id, src] of pairs) {
+    const img = $(id);
+    if (!img || !src) continue;
+    img.src = src;
+    img.closest(".vp-frame")?.classList.remove("vp-pending");
+  }
 }
 
 function renderHotspots(metrics) {
@@ -670,7 +732,7 @@ function renderHotspots(metrics) {
   strip.innerHTML = hs
     .map(
       (h) =>
-        `<span class="hs-pill" title="${h.recommendation}">${h.kind} · ${h.error_nm}nm @ (${h.x_nm}, ${h.y_nm}) — ${h.recommendation}</span>`
+        `<span class="hs-pill" title="${escHtml(h.recommendation)}">${escHtml(h.kind)} · ${escHtml(h.error_nm)}nm @ (${escHtml(h.x_nm)}, ${escHtml(h.y_nm)}) — ${escHtml(h.recommendation)}</span>`
     )
     .join("");
 }
@@ -687,16 +749,16 @@ function renderKpis(metrics, baselineMetrics = null, extra = {}) {
     const epeImp = extra.epe_reduction_pct ?? 0;
     const pvbImp = extra.pvband_reduction_pct ?? 0;
 
-    $("kpiScoreDelta").textContent = `${baselineMetrics.composite_score.toFixed(1)} → ${metrics.composite_score.toFixed(1)} (${scImp >= 0 ? "−" : "+"}${Math.abs(scImp).toFixed(1)}%)`;
+    $("kpiScoreDelta").textContent = `${baselineMetrics.composite_score.toFixed(1)} → ${metrics.composite_score.toFixed(1)} (${fmtDeltaPct(scImp, 1)})`;
     $("kpiScoreDelta").className = "m-sub mono " + (scImp > 5 ? "good" : "warn");
 
-    $("kpiEpeDelta").textContent = `Violations ${baselineMetrics.epe_violations} → ${metrics.epe_violations} (${epeImp >= 0 ? "−" : "+"}${Math.abs(epeImp).toFixed(1)}%)`;
+    $("kpiEpeDelta").textContent = `Violations ${baselineMetrics.epe_violations} → ${metrics.epe_violations} (${fmtDeltaPct(epeImp, 1)})`;
     $("kpiEpeDelta").className = "m-sub mono " + (metrics.epe_violations <= baselineMetrics.epe_violations ? "good" : "bad");
 
     $("kpiL2Delta").textContent = `Base ${baselineMetrics.l2_pct.toFixed(2)}% → ${metrics.l2_pct.toFixed(2)}%`;
     $("kpiL2Delta").className = "m-sub mono " + (metrics.l2_pct <= baselineMetrics.l2_pct ? "good" : "warn");
 
-    $("kpiPvbDelta").textContent = `${Math.round(metrics.pvband_area_nm2).toLocaleString()} nm² (${pvbImp >= 0 ? "−" : "+"}${Math.abs(pvbImp).toFixed(1)}%)`;
+    $("kpiPvbDelta").textContent = `${Math.round(metrics.pvband_area_nm2).toLocaleString()} nm² (${fmtDeltaPct(pvbImp, 1)})`;
     $("kpiPvbDelta").className = "m-sub mono " + (pvbImp >= 0 ? "good" : "warn");
 
     $("kpiRuntime").textContent = `${extra.total_evals || 1} evals · ${extra.total_sec || metrics.runtime_sec}s`;
@@ -747,11 +809,23 @@ function drawSvgChart(svgId, points) {
     grid += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="rgba(255,255,255,0.06)" stroke-width="1" />`;
     grid += `<text x="${padL - 6}" y="${y + 3}" text-anchor="end" fill="#71717a" font-size="9.5" font-family="JetBrains Mono, monospace">${val.toFixed(0)}</text>`;
   }
+  const xStride = Math.max(1, Math.ceil((points.length - 1) / 11));
   const xLabels = points
-    .map((p, i) => `<text x="${xAt(i)}" y="${H - 6}" text-anchor="middle" fill="#71717a" font-size="9.5" font-family="JetBrains Mono, monospace">${p.label}</text>`)
+    .map((p, i) =>
+      i === 0 || i === points.length - 1 || i % xStride === 0
+        ? `<text x="${xAt(i).toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="#71717a" font-size="9.5" font-family="JetBrains Mono, monospace">${escHtml(p.label)}</text>`
+        : ""
+    )
     .join("");
+  const dotStride = points.length <= 35 ? 1 : Math.ceil(points.length / 30);
   const dots = (arr, color) =>
-    arr.map((v, i) => `<circle cx="${xAt(i).toFixed(1)}" cy="${yAt(v).toFixed(1)}" r="2.8" fill="${color}" />`).join("");
+    arr
+      .map((v, i) =>
+        i === 0 || i === arr.length - 1 || i % dotStride === 0
+          ? `<circle cx="${xAt(i).toFixed(1)}" cy="${yAt(v).toFixed(1)}" r="${points.length <= 35 ? 2.8 : 2.0}" fill="${color}" />`
+          : ""
+      )
+      .join("");
 
   svg.innerHTML = `
     ${grid}${xLabels}
@@ -774,10 +848,10 @@ function renderTrace(history) {
       (s) => `
       <div class="ledger-row ${s.accepted ? "kept" : "reverted"}">
         <div class="ledger-top">
-          <span class="ledger-act">${s.action}</span>
+          <span class="ledger-act">${escHtml(s.action)}</span>
           <span class="ledger-tag ${s.accepted ? "tag-ok" : "tag-rev"}">${s.accepted ? "KEPT" : "REVERTED"}</span>
         </div>
-        <div class="ledger-sub">${s.diagnosis}</div>
+        <div class="ledger-sub">${escHtml(s.diagnosis)}</div>
         <div class="ledger-nums">Score ${s.metrics.composite_score.toFixed(2)} · EPE ${s.metrics.epe_mean_nm.toFixed(1)}nm (max ${s.metrics.epe_max_nm.toFixed(0)}nm) · L2 ${s.metrics.l2_pct.toFixed(2)}% · PVB ${s.metrics.pvband_pct.toFixed(1)}%</div>
       </div>`
     )
@@ -798,23 +872,24 @@ function renderPlaybook(pb) {
     ["SRAF Gain", pol.sraf_gain ?? 1.0],
     ["PVB Weight", pol.pv_loss_weight ?? 0.5],
   ]
-    .map(([k, v]) => `<div class="pol-item"><div class="pol-k">${k}</div><div class="pol-v">${Number(v).toFixed(2)}</div></div>`)
+    .map(([k, v]) => `<div class="pol-item"><div class="pol-k">${escHtml(k)}</div><div class="pol-v">${Number(v).toFixed(2)}</div></div>`)
     .join("");
 
   const entries = Object.entries(pb.recipes_by_layout || {});
   $("playbookView").innerHTML = entries.length
     ? entries
-        .map(
-          ([lid, info]) => `
+        .map(([lid, info]) => {
+          const rec = info?.recipe || {};
+          return `
         <div class="ledger-row kept">
           <div class="ledger-top">
-            <span class="ledger-act mono">${lid}</span>
-            <span class="ledger-tag tag-ok">Score ${info.score}</span>
+            <span class="ledger-act mono">${escHtml(lid)}</span>
+            <span class="ledger-tag tag-ok">Score ${escHtml(info?.score)}</span>
           </div>
-          <div class="ledger-sub">${info.engine} · ${info.updated_at}</div>
-          <div class="ledger-nums">EPE ${info.epe_mean_nm}nm · L2 ${info.l2_pct}% · PVB ${info.pvband_pct}% | bias=${info.recipe.edge_bias_nm}, serif=${info.recipe.serif_size_nm}, hammer=${info.recipe.hammerhead_ext_nm}, mbite=${info.recipe.mousebite_size_nm}</div>
-        </div>`
-        )
+          <div class="ledger-sub">${escHtml(info?.engine)} · ${escHtml(info?.updated_at)}</div>
+          <div class="ledger-nums">EPE ${escHtml(info?.epe_mean_nm)}nm · L2 ${escHtml(info?.l2_pct)}% · PVB ${escHtml(info?.pvband_pct)}% | bias=${escHtml(rec.edge_bias_nm ?? 0)}, serif=${escHtml(rec.serif_size_nm ?? 0)}, hammer=${escHtml(rec.hammerhead_ext_nm ?? 0)}, mbite=${escHtml(rec.mousebite_size_nm ?? 0)}</div>
+        </div>`;
+        })
         .join("")
     : `<div class="empty-state">No learned layout recipes yet. Run an optimization to seed the playbook.</div>`;
 
@@ -827,27 +902,34 @@ function renderPlaybook(pb) {
           (g) => `
         <div class="ledger-row ${g.promoted ? "kept" : "reverted"}">
           <div class="ledger-top">
-            <span class="ledger-act">Gen ${g.generation} · ${g.mutation}</span>
+            <span class="ledger-act">Gen ${escHtml(g.generation)} · ${escHtml(g.mutation)}</span>
             <span class="ledger-tag ${g.promoted ? "tag-ok" : "tag-rev"}">${g.promoted ? "PROMOTED" : "REVERTED"}</span>
           </div>
-          <div class="ledger-sub">${g.engine} · ${g.timestamp} · Base ${g.avg_baseline_score} → Opt ${g.avg_score}</div>
-          <div class="ledger-nums">Avg EPE ${g.avg_epe_nm}nm · Avg L2 ${g.avg_l2_pct}% · Avg PVB ${g.avg_pvband_pct}% · ${g.evals} evals</div>
+          <div class="ledger-sub">${escHtml(g.engine)} · ${escHtml(g.timestamp)} · Base ${escHtml(g.avg_baseline_score)} → Opt ${escHtml(g.avg_score)}</div>
+          <div class="ledger-nums">Avg EPE ${escHtml(g.avg_epe_nm)}nm · Avg L2 ${escHtml(g.avg_l2_pct)}% · Avg PVB ${escHtml(g.avg_pvband_pct)}% · ${escHtml(g.evals)} evals</div>
         </div>`
         )
         .join("")
     : `<div class="empty-state">No evolution generations run yet.</div>`;
 
-  if (gens.length >= 2) {
-    drawSvgChart(
-      "evoChart",
-      gens.map((g) => ({ label: `G${g.generation}`, score: g.avg_score, epe: g.avg_epe_nm, pvb: g.avg_pvband_pct }))
-    );
-  }
+  drawSvgChart(
+    "evoChart",
+    gens.length >= 2
+      ? gens.map((g) => ({ label: `G${g.generation}`, score: g.avg_score, epe: g.avg_epe_nm, pvb: g.avg_pvband_pct }))
+      : []
+  );
 }
 
 /* ---------------- SIMULATION & OPTIMIZATION CALLS ---------------- */
 
-async function runManualSim(overrideRecipe = null, silentBusy = false) {
+let _simSeq = 0;
+
+function clearPendingShimmers() {
+  document.querySelectorAll(".vp-frame.vp-pending").forEach((el) => el.classList.remove("vp-pending"));
+}
+
+async function runManualSim(overrideRecipe = null, silentBusy = false, forceLocal = false) {
+  const seq = ++_simSeq;
   const recipe = overrideRecipe !== null ? overrideRecipe : readRecipeFromInputs();
   if (overrideRecipe !== null) {
     const isZero = Object.keys(recipe).length === 0;
@@ -858,7 +940,7 @@ async function runManualSim(overrideRecipe = null, silentBusy = false) {
   updateScaleBars(optics.window_nm);
   saveUserPrefs();
 
-  if (state.engineMode === "slitho" && !state.serverOnline && !silentBusy) {
+  if (!forceLocal && state.engineMode === "slitho" && !state.serverOnline && !silentBusy) {
     showOfflineToast("S-Litho server is disconnected — switch to Offline Local Optical mode to simulate?", () => runManualSim(overrideRecipe, false));
   }
 
@@ -871,7 +953,7 @@ async function runManualSim(overrideRecipe = null, silentBusy = false) {
     );
   }
   try {
-    const useEngine = (silentBusy && state.engineMode === "slitho" && !state.serverOnline) ? "local" : state.engineMode;
+    const useEngine = (forceLocal || (silentBusy && state.engineMode === "slitho" && !state.serverOnline)) ? "local" : state.engineMode;
     const data = await apiFetch("/api/simulate", {
       method: "POST",
       body: JSON.stringify({
@@ -882,8 +964,8 @@ async function runManualSim(overrideRecipe = null, silentBusy = false) {
         generate_exports: !silentBusy,
       }),
     });
+    if (seq !== _simSeq) return;
     state.lastOptResult = null;
-    state.lastSimResult = data;
     state.viewMode = "best";
     $("btnViewOpt")?.classList.add("active");
     $("btnViewBase")?.classList.remove("active");
@@ -892,7 +974,7 @@ async function runManualSim(overrideRecipe = null, silentBusy = false) {
       $("linkExportScript").href = data.exports.script_url;
       if ($("linkExportReport")) $("linkExportReport").href = data.exports.report_url;
       $("exportActions").classList.remove("hidden");
-    } else {
+    } else if (!silentBusy) {
       $("exportActions").classList.add("hidden");
     }
     updatePanels(data.panels);
@@ -907,15 +989,24 @@ async function runManualSim(overrideRecipe = null, silentBusy = false) {
       total_evals: 1,
       total_sec: data.metrics.runtime_sec,
     } : {};
+    data._hasDiffBase = Boolean(hasDiffBase);
+    data._extra = simExtra;
+    state.lastSimResult = data;
     renderKpis(data.metrics, hasDiffBase ? data.baseline_metrics : null, simExtra);
     renderHotspots(data.metrics);
     renderDimensionsTable(data.mask_rects || data.layout?.rects || [], data.layout.window_nm);
     updateScaleBars(data.layout.window_nm);
     $("viewportMeta").textContent = `${data.engine_name} · ${data.layout.name} (${data.layout.window_nm} nm)`;
-    setBusy(false, `Simulated ${data.layout.name} in ${data.metrics.runtime_sec}s on ${data.engine_name}.`);
+    if (!silentBusy || !state.busy) {
+      setBusy(false, `Simulated ${data.layout.name} in ${data.metrics.runtime_sec}s on ${data.engine_name}.`);
+    }
   } catch (err) {
-    setBusy(false, `Simulation failed: ${err.message}`, true);
-    if (state.engineMode === "slitho" && !silentBusy) {
+    if (seq !== _simSeq) return;
+    clearPendingShimmers();
+    if (!silentBusy || !state.busy) {
+      setBusy(false, `Simulation failed: ${err.message}`, true);
+    }
+    if (!forceLocal && state.engineMode === "slitho" && !silentBusy) {
       showOfflineToast(`S-Litho unreachable (${err.message.slice(0, 70)}). Switch to Local Optical?`, () => runManualSim(overrideRecipe, false));
     }
   }
@@ -1026,6 +1117,8 @@ async function runOptimization() {
     state.lastOptResult = finalData;
     state.lastSimResult = null;
     state.viewMode = "best";
+    state.pinnedDimIdx = null;
+    clearFeatureHighlight();
     $("btnViewOpt").classList.add("active");
     $("btnViewBase").classList.remove("active");
 
@@ -1040,9 +1133,9 @@ async function runOptimization() {
     if (finalData.best_recipe && finalData.best_recipe.smo_source) {
       const s = finalData.best_recipe.smo_source;
       if ($("optSourceType") && s.source_type) $("optSourceType").value = s.source_type;
-      if ($("optSigmaOut") && s.sigma_outer) $("optSigmaOut").value = s.sigma_outer;
-      if ($("optSigmaIn") && s.sigma_inner) $("optSigmaIn").value = s.sigma_inner;
-      if ($("optPoleAngle") && s.pole_angle_deg) $("optPoleAngle").value = s.pole_angle_deg;
+      if ($("optSigmaOut") && s.sigma_outer != null) $("optSigmaOut").value = s.sigma_outer;
+      if ($("optSigmaIn") && s.sigma_inner != null) $("optSigmaIn").value = s.sigma_inner;
+      if ($("optPoleAngle") && s.pole_angle_deg != null) $("optPoleAngle").value = s.pole_angle_deg;
       refreshExposureLabels();
       drawPupilCanvas();
     }
@@ -1070,7 +1163,7 @@ async function runOptimization() {
     }
     $("exportActions").classList.remove("hidden");
     $("viewportMeta").textContent = `${finalData.engine_name} · ${finalData.optimizer} · ${finalData.total_evals} evals (${finalData.total_sec}s)`;
-    const fmtImp = (v) => (Number(v) >= 0 ? `−${Number(v)}%` : `+${Math.abs(Number(v))}%`);
+    const fmtImp = (v) => fmtDeltaPct(v, 1);
     setBusy(
       false,
       `Completed ${finalData.optimizer}: score ${fmtImp(finalData.improvement_pct)}, EPE ${fmtImp(finalData.epe_reduction_pct)} across ${finalData.total_evals} evaluations (${finalData.total_sec}s).`
@@ -1085,7 +1178,11 @@ async function runOptimization() {
       showOfflineToast(`S-Litho failed (${err.message.slice(0, 70)}). Switch to Local Optical & run?`, () => runOptimization());
     }
   } finally {
-    $("btnStopOptimize")?.classList.add("hidden");
+    const stopBtn = $("btnStopOptimize");
+    if (stopBtn) {
+      stopBtn.classList.add("hidden");
+      stopBtn.disabled = false;
+    }
   }
 }
 
@@ -1095,6 +1192,7 @@ async function runSelfImprovement() {
       ? ["isolated_bar", "h_bar_pullback"]
       : ["isolated_bar", "h_bar_pullback", "l_bend_elbow", "contact_array_2x2"];
 
+  if ($("evChampTag")) $("evChampTag").textContent = "Evolving (+3 gens)…";
   setBusy(true, `Running Recursive Self-Improvement (+3 generations across ${layoutIds.length} layouts)…`);
   try {
     const data = await apiFetch("/api/self-improve", {
@@ -1118,6 +1216,7 @@ async function runSelfImprovement() {
       `Champion Gen ${data.champion_generation} · Avg Score ${last.avg_score} (${data.total_sec}s)`
     );
   } catch (err) {
+    if ($("evChampTag")) $("evChampTag").textContent = `Evolution failed: ${err.message.slice(0, 60)}`;
     setBusy(false, `Self-improvement failed: ${err.message}`, true);
   }
 }
@@ -1135,9 +1234,11 @@ async function importGdsFile() {
   fd.append("name", $("gdsName").value.trim());
   if ($("gdsLayer").value !== "") fd.append("layer", $("gdsLayer").value);
   if ($("gdsWindow").value !== "") fd.append("window_nm", $("gdsWindow").value);
-  fd.append("wavelength_nm", $("optWavelength").value || "405");
-  fd.append("na", $("optNA").value || "0.40");
+  fd.append("wavelength_nm", $("optWavelength").value || "193");
+  fd.append("na", $("optNA").value || "1.35");
   fd.append("dose_nominal", $("optDose").value || "45");
+  fd.append("immersion_index", $("optImmersion")?.value || "1.44");
+  fd.append("source_type", $("optSourceType")?.value || "quasar");
 
   setBusy(true, `Parsing GDSII file ${fileInput.files[0].name}…`);
   try {
@@ -1147,6 +1248,7 @@ async function importGdsFile() {
     state.layoutTab = "custom";
     syncOpticsInputsFromLayout(res.layout);
     renderLayoutList();
+    populateCompactLayoutSelect();
     switchView("studio");
     await runManualSim({});
     setBusy(
@@ -1170,9 +1272,11 @@ async function importImageFile() {
   fd.append("window_nm", $("imgWindow").value || "3200");
   fd.append("threshold", $("imgThresh").value || "0.5");
   fd.append("invert", $("imgInvert").checked ? "true" : "false");
-  fd.append("wavelength_nm", $("optWavelength").value || "405");
-  fd.append("na", $("optNA").value || "0.40");
+  fd.append("wavelength_nm", $("optWavelength").value || "193");
+  fd.append("na", $("optNA").value || "1.35");
   fd.append("dose_nominal", $("optDose").value || "45");
+  fd.append("immersion_index", $("optImmersion")?.value || "1.44");
+  fd.append("source_type", $("optSourceType")?.value || "quasar");
 
   setBusy(true, `Converting mask image ${fileInput.files[0].name}…`);
   try {
@@ -1182,6 +1286,7 @@ async function importImageFile() {
     state.layoutTab = "custom";
     syncOpticsInputsFromLayout(res.layout);
     renderLayoutList();
+    populateCompactLayoutSelect();
     switchView("studio");
     await runManualSim({});
     setBusy(
@@ -1330,7 +1435,10 @@ async function createLayoutFromCanvas() {
         na: optics.na,
         dose_nominal: optics.dose_nominal,
         defocus_delta_nm: optics.defocus_delta_nm,
+        dose_delta_pct: optics.dose_delta_pct,
         epe_spec_nm: optics.epe_spec_nm,
+        immersion_index: optics.immersion_index,
+        source_type: optics.source_type,
       }),
     });
     state.layouts = res.layouts;
@@ -1338,6 +1446,7 @@ async function createLayoutFromCanvas() {
     state.layoutTab = "custom";
     syncOpticsInputsFromLayout(res.layout);
     renderLayoutList();
+    populateCompactLayoutSelect();
     switchView("studio");
     await runManualSim({});
   } catch (err) {
@@ -1362,14 +1471,14 @@ async function loadProjectsList() {
         (p) => `
         <div class="ledger-row kept">
           <div class="ledger-top">
-            <span class="ledger-act">${p.name}</span>
+            <span class="ledger-act">${escHtml(p.name)}</span>
             <div class="btn-row">
-              <button class="btn btn-subtle btn-xs" data-open-proj="${p.id}">Open</button>
-              <button class="btn btn-subtle btn-xs" data-del-proj="${p.id}">Delete</button>
+              <button class="btn btn-subtle btn-xs" data-open-proj="${escHtml(p.id)}">Open</button>
+              <button class="btn btn-subtle btn-xs" data-del-proj="${escHtml(p.id)}">Delete</button>
             </div>
           </div>
-          <div class="ledger-sub">${p.layout_name} · ${p.saved_at} ${p.notes ? "· " + p.notes : ""}</div>
-          <div class="ledger-nums">Mode: ${p.engine_mode} · Score: ${p.best_score ?? "—"} · EPE: ${p.epe_mean_nm ?? "—"} nm</div>
+          <div class="ledger-sub">${escHtml(p.layout_name)} · ${escHtml(p.saved_at)} ${p.notes ? "· " + escHtml(p.notes) : ""}</div>
+          <div class="ledger-nums">Mode: ${escHtml(p.engine_mode)} · Score: ${escHtml(p.best_score ?? "—")} · EPE: ${escHtml(p.epe_mean_nm ?? "—")} nm</div>
         </div>`
       )
       .join("");
@@ -1379,8 +1488,12 @@ async function loadProjectsList() {
     });
     host.querySelectorAll("[data-del-proj]").forEach((btn) => {
       btn.onclick = async () => {
-        await apiFetch(`/api/projects/${btn.dataset.delProj}`, { method: "DELETE" });
-        loadProjectsList();
+        try {
+          await apiFetch(`/api/projects/${encodeURIComponent(btn.dataset.delProj)}`, { method: "DELETE" });
+          await loadProjectsList();
+        } catch (err) {
+          setBusy(false, `Delete project failed: ${err.message}`, true);
+        }
       };
     });
   } catch (_) {}
@@ -1420,20 +1533,37 @@ async function saveCurrentProject() {
 async function openProject(projectId) {
   setBusy(true, `Opening saved project…`);
   try {
-    const res = await apiFetch(`/api/projects/${projectId}`);
+    const res = await apiFetch(`/api/projects/${encodeURIComponent(projectId)}`);
     const doc = res.project;
     state.layouts = res.layouts;
-    if (doc.layout?.id) state.selectedLayoutId = doc.layout.id;
+    if (doc.layout?.id) {
+      state.selectedLayoutId = doc.layout.id;
+      const foundLay = state.layouts.find((l) => l.id === doc.layout.id);
+      if (foundLay?.is_custom) state.layoutTab = "custom";
+    }
     syncOpticsInputsFromLayout(doc.layout);
     if (doc.optics) {
-      if (doc.optics.wavelength_nm) $("optWavelength").value = doc.optics.wavelength_nm;
-      if (doc.optics.na) $("optNA").value = doc.optics.na;
-      if (doc.optics.dose_nominal) $("optDose").value = doc.optics.dose_nominal;
-      if (doc.optics.defocus_delta_nm) $("optDefocus").value = doc.optics.defocus_delta_nm;
-      if (doc.optics.window_nm) $("optWindow").value = doc.optics.window_nm;
-      if (doc.optics.epe_spec_nm) $("optEpeSpec").value = doc.optics.epe_spec_nm;
+      const o = doc.optics;
+      if (o.wavelength_nm) $("optWavelength").value = o.wavelength_nm;
+      if (o.na) $("optNA").value = o.na;
+      if (o.immersion_index && $("optImmersion")) $("optImmersion").value = o.immersion_index;
+      if (o.source_type && $("optSourceType")) $("optSourceType").value = o.source_type;
+      if (o.sigma_outer && $("optSigmaOut")) $("optSigmaOut").value = o.sigma_outer;
+      if (o.sigma_inner != null && $("optSigmaIn")) $("optSigmaIn").value = o.sigma_inner;
+      if (o.pole_angle_deg && $("optPoleAngle")) $("optPoleAngle").value = o.pole_angle_deg;
+      if (o.source_rotation_deg != null && $("optSourceRot")) $("optSourceRot").value = o.source_rotation_deg;
+      if (o.polarization && $("optPolarization")) $("optPolarization").value = o.polarization;
+      if (o.dose_nominal) $("optDose").value = o.dose_nominal;
+      if (o.defocus_delta_nm != null) $("optDefocus").value = o.defocus_delta_nm;
+      if (o.dose_delta_pct != null && $("optDoseDelta")) $("optDoseDelta").value = o.dose_delta_pct;
+      if (o.window_nm) $("optWindow").value = o.window_nm;
+      if (o.epe_spec_nm) $("optEpeSpec").value = o.epe_spec_nm;
+      if (o.template_slo && $("optTemplateSlo")) $("optTemplateSlo").value = o.template_slo;
     }
+    refreshExposureLabels();
+    drawPupilCanvas();
     renderLayoutList();
+    populateCompactLayoutSelect();
     if (doc.recipe && "edge_bias_nm" in doc.recipe) renderRecipeControls(doc.recipe);
     if (doc.history?.length) {
       renderTrace(doc.history);
@@ -1456,6 +1586,7 @@ function bindEvents() {
     $("btnCloseCutline").onclick = () => {
       $("cutlinePanel")?.classList.add("hidden");
       document.querySelectorAll(".ruler-svg").forEach((s) => (s.innerHTML = ""));
+      if ($("rulerReadout")) $("rulerReadout").textContent = "Drag across any gate for CD Cutline (nm)";
     };
   }
   if ($("btnCheckRemoteBatches")) $("btnCheckRemoteBatches").onclick = checkRemoteServerBatches;
@@ -1484,6 +1615,22 @@ function bindEvents() {
       if (ev.target === $("guideModal")) $("guideModal").classList.add("hidden");
     });
   }
+  window.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && $("guideModal") && !$("guideModal").classList.contains("hidden")) {
+      $("guideModal").classList.add("hidden");
+    }
+  });
+  window.addEventListener("beforeunload", () => {
+    if (state.consoleSource) {
+      try { state.consoleSource.close(); } catch (_) {}
+      state.consoleSource = null;
+    }
+    disconnectInteractivePty();
+    if (state.batchPollTimer) {
+      clearTimeout(state.batchPollTimer);
+      state.batchPollTimer = null;
+    }
+  });
   if ($("btnJumpManualOpc")) {
     $("btnJumpManualOpc").onclick = () => {
       $("guideModal")?.classList.add("hidden");
@@ -1644,7 +1791,7 @@ function bindEvents() {
   $("solverSelect").onchange = (e) => {
     const v = e.target.value;
     $("packWrap").classList.toggle("hidden", v !== "gwo_opc" && v !== "smo_gwo");
-    $("signoffWrap").classList.toggle("hidden", v !== "gradient_ilt");
+    $("signoffWrap").classList.toggle("hidden", v !== "gradient_ilt" && v !== "openilt_github");
     updateSuggestedWorkIters();
     saveUserPrefs();
   };
@@ -1652,6 +1799,9 @@ function bindEvents() {
   $("btnRunOptimize").onclick = runOptimization;
   if ($("btnStopOptimize")) {
     $("btnStopOptimize").onclick = async () => {
+      const btn = $("btnStopOptimize");
+      btn.disabled = true;
+      if ($("opMessage")) $("opMessage").textContent = "Stopping gracefully — keeping best mask found so far…";
       try { await apiFetch("/api/optimize/stop", { method: "POST" }); } catch (_) {}
     };
   }
@@ -1682,6 +1832,8 @@ function bindEvents() {
     state.viewMode = "best";
     $("btnViewOpt").classList.add("active");
     $("btnViewBase").classList.remove("active");
+    $("cutlinePanel")?.classList.add("hidden");
+    document.querySelectorAll(".ruler-svg").forEach((s) => (s.innerHTML = ""));
     if (opt) {
       updatePanels(opt.best_panels);
       renderKpis(opt.best_metrics, opt.baseline_metrics, opt);
@@ -1690,7 +1842,7 @@ function bindEvents() {
       $("opMessage").textContent = `Viewing Optimized result (Score ${opt.best_metrics.composite_score.toFixed(2)} · EPE ${opt.best_metrics.epe_mean_nm.toFixed(1)} nm).`;
     } else if (sim) {
       updatePanels(sim.panels);
-      renderKpis(sim.metrics, sim.baseline_metrics || null);
+      renderKpis(sim.metrics, sim._hasDiffBase ? sim.baseline_metrics : null, sim._extra || {});
       renderHotspots(sim.metrics);
       renderDimensionsTable(sim.mask_rects || sim.layout?.rects || [], sim.layout.window_nm);
       $("opMessage").textContent = `Viewing Current OPC mask (Score ${sim.metrics.composite_score.toFixed(2)} · EPE ${sim.metrics.epe_mean_nm.toFixed(1)} nm).`;
@@ -1703,6 +1855,8 @@ function bindEvents() {
     state.viewMode = "base";
     $("btnViewBase").classList.add("active");
     $("btnViewOpt").classList.remove("active");
+    $("cutlinePanel")?.classList.add("hidden");
+    document.querySelectorAll(".ruler-svg").forEach((s) => (s.innerHTML = ""));
     if (opt) {
       updatePanels(opt.baseline_panels);
       renderKpis(opt.baseline_metrics);
@@ -1746,6 +1900,10 @@ function bindEvents() {
   $("btnCanvasUndo").onclick = () => { state.drawnRects.pop(); drawCanvas(); };
   $("btnCanvasClear").onclick = () => { state.drawnRects = []; drawCanvas(); };
   $("btnCanvasCreate").onclick = createLayoutFromCanvas;
+  if ($("drawWindowNm")) {
+    $("drawWindowNm").addEventListener("input", drawCanvas);
+    $("drawWindowNm").addEventListener("change", drawCanvas);
+  }
   initMaskCanvas();
 
   // SSH Server
@@ -1755,10 +1913,15 @@ function bindEvents() {
   $("btnRefreshTemplates").onclick = refreshTemplates;
   if ($("btnSshClearPwd")) {
     $("btnSshClearPwd").onclick = async () => {
-      await apiFetch("/api/ssh/clear-password", { method: "POST" });
-      $("sshPassword").value = "";
-      $("sshFeedback").className = "feedback-box mono ok";
-      $("sshFeedback").textContent = "Cleared password from RAM.";
+      try {
+        await apiFetch("/api/ssh/clear-password", { method: "POST" });
+        $("sshPassword").value = "";
+        $("sshFeedback").className = "feedback-box mono ok";
+        $("sshFeedback").textContent = "Cleared password from RAM.";
+      } catch (err) {
+        $("sshFeedback").className = "feedback-box mono err";
+        $("sshFeedback").textContent = `Clear password error: ${err.message}`;
+      }
     };
   }
   if ($("btnKillSlitho")) $("btnKillSlitho").onclick = releaseStrayLicenses;
@@ -1775,8 +1938,10 @@ function bindEvents() {
   }
   if ($("btnTermClear")) {
     $("btnTermClear").onclick = async () => {
-      await apiFetch("/api/console/clear", { method: "POST" });
-      $("terminalBody").innerHTML = "";
+      try {
+        await apiFetch("/api/console/clear", { method: "POST" });
+        $("terminalBody").innerHTML = "";
+      } catch (_) {}
     };
   }
   if ($("btnTermKillLic")) $("btnTermKillLic").onclick = releaseStrayLicenses;
@@ -1797,10 +1962,14 @@ function bindEvents() {
   // Evolution
   $("btnRunSelfImprove").onclick = runSelfImprovement;
   $("btnResetPlaybook").onclick = async () => {
-    const pb = await apiFetch("/api/playbook/reset", { method: "POST" });
-    renderPlaybook(pb);
-    drawSvgChart("evoChart", []);
-    setBusy(false, "Playbook reset to Generation 0.");
+    try {
+      const pb = await apiFetch("/api/playbook/reset", { method: "POST" });
+      renderPlaybook(pb);
+      drawSvgChart("evoChart", []);
+      setBusy(false, "Playbook reset to Generation 0.");
+    } catch (err) {
+      setBusy(false, `Playbook reset failed: ${err.message}`, true);
+    }
   };
 
   // Projects
@@ -1844,7 +2013,9 @@ function bindEvents() {
   document.querySelectorAll("[data-pty-cmd]").forEach((btn) => {
     btn.onclick = () => {
       if (!state.ptySocket || state.ptySocket.readyState !== 1) {
-        connectInteractivePty(() => state.ptySocket.send(btn.dataset.ptyCmd + "\n"));
+        connectInteractivePty((sock) => {
+          if (sock && sock.readyState === 1) sock.send(btn.dataset.ptyCmd + "\n");
+        });
       } else {
         state.ptySocket.send(btn.dataset.ptyCmd + "\n");
       }
@@ -1856,10 +2027,14 @@ function bindEvents() {
 async function init() {
   bindEvents();
   try {
-    const [layData, health] = await Promise.all([apiFetch("/api/layouts"), apiFetch("/api/health")]);
+    const [layData, health, prefData] = await Promise.all([
+      apiFetch("/api/layouts"),
+      apiFetch("/api/health"),
+      apiFetch("/api/preferences").catch(() => null),
+    ]);
     state.layouts = layData.layouts;
     state.paramBounds = layData.param_bounds;
-    const restored = await restoreUserPrefs();
+    const restored = await restoreUserPrefs(prefData);
     const first = getSelectedLayoutObj();
     if (first) {
       state.selectedLayoutId = first.id;
@@ -1870,22 +2045,22 @@ async function init() {
     renderRecipeControls({});
     renderPlaybook(health.playbook);
     if ($("agentModeTag")) $("agentModeTag").textContent = health.agent_mode || "Physics Agent";
-    await loadIccadBenchmarks();
-    await loadExposurePresets();
-    await loadSshConfig();
     refreshExposureLabels();
     updateSuggestedWorkIters();
     updateSuggestedBatchIters();
     drawPupilCanvas();
-    startConsoleStream();
     drawSvgChart("convChart", []);
-    await probeServer();
-    if (state.engineMode === "slitho" && !state.serverOnline) {
-      // Quietly simulate initial preview on Local Optical without popping up an annoying startup modal
-      await runManualSim({}, true);
-    } else {
-      await runManualSim({}, true);
-    }
+    startConsoleStream();
+
+    // Run fast local silicon preview IMMEDIATELY in parallel (~50 ms) without blocking on SSH's 3s probe timeout!
+    const previewTask = runManualSim({}, true, true);
+    const backgroundTasks = Promise.allSettled([
+      loadIccadBenchmarks(),
+      loadExposurePresets(),
+      loadSshConfig().then(() => probeServer()),
+    ]);
+    await previewTask;
+    await backgroundTasks;
   } catch (err) {
     setBusy(false, `Startup error: ${err.message}`, true);
   }
@@ -1912,7 +2087,8 @@ function appendTerminalLine(entry) {
   const row = document.createElement("div");
   row.className = "term-line";
   const lvlClass = entry.level === "error" ? "lvl-error" : (entry.level === "ok" ? "lvl-ok" : (entry.level === "warn" ? "lvl-warn" : ""));
-  row.innerHTML = `<span class="term-ts">[${entry.ts}]</span><span class="term-ch ch-${entry.channel}">[${entry.channel}]</span><span class="${lvlClass}"></span>`;
+  const chClass = safeClassToken(entry.channel);
+  row.innerHTML = `<span class="term-ts">[${escHtml(entry.ts)}]</span><span class="term-ch ch-${chClass}">[${escHtml(entry.channel)}]</span><span class="${lvlClass}"></span>`;
   row.lastChild.textContent = entry.msg;
   body.appendChild(row);
   while (body.children.length > 250) body.removeChild(body.firstChild);
@@ -1937,8 +2113,17 @@ async function releaseStrayLicenses() {
   toggleTerminal(true);
   try {
     const res = await apiFetch("/api/server/kill-slitho", { method: "POST" });
-    setBusy(false, `License check complete. Active S-Litho processes remaining: ${res.remaining_slitho_processes}.`);
+    const msg = `License check complete. Active S-Litho processes remaining: ${res.remaining_slitho_processes}.`;
+    if ($("sshFeedback")) {
+      $("sshFeedback").className = "feedback-box mono ok";
+      $("sshFeedback").textContent = msg;
+    }
+    setBusy(false, msg);
   } catch (err) {
+    if ($("sshFeedback")) {
+      $("sshFeedback").className = "feedback-box mono err";
+      $("sshFeedback").textContent = `License check failed: ${err.message}`;
+    }
     setBusy(false, `License check failed: ${err.message}`, true);
   }
 }
@@ -2030,9 +2215,14 @@ async function runCompactCompare() {
       const fd = new FormData();
       fd.append("file", quickFile);
       fd.append("name", quickFile.name.replace(/\.[^.]+$/, ""));
-      const isGds = /\.gds2?$/i.test(quickFile.name);
+      const isGds = /\.gds(2|ii)?$/i.test(quickFile.name);
       const endpoint = isGds ? "/api/layouts/import-gds" : "/api/layouts/import-image";
       if (!isGds) fd.append("window_nm", "3200");
+      fd.append("wavelength_nm", $("optWavelength")?.value || "193");
+      fd.append("na", $("optNA")?.value || "1.35");
+      fd.append("dose_nominal", $("optDose")?.value || "45");
+      fd.append("immersion_index", $("optImmersion")?.value || "1.44");
+      fd.append("source_type", $("optSourceType")?.value || "quasar");
       const imp = await apiFetch(endpoint, { method: "POST", body: fd });
       state.layouts = imp.layouts;
       layoutId = imp.layout.id;
@@ -2085,32 +2275,33 @@ function renderCompactResults(data) {
   grid.innerHTML = data.runs
     .map((r) => {
       if (!r.ok) {
-        return `<div class="card"><div class="card-head"><span class="card-title">${r.label}</span><span class="ledger-tag tag-rev">ERROR</span></div><div class="empty-state" style="color:#fda4af">${r.error}</div></div>`;
+        return `<div class="card"><div class="card-head"><span class="card-title">${escHtml(r.label)}</span><span class="ledger-tag tag-rev">ERROR</span></div><div class="empty-state" style="color:#fda4af">${escHtml(r.error)}</div></div>`;
       }
       const bm = r.baseline_metrics;
       const om = r.best_metrics;
       return `
       <div class="card">
         <div class="card-head">
-          <span class="card-title">${r.label}</span>
-          <span class="ledger-tag tag-ok">${r.total_sec}s</span>
+          <span class="card-title">${escHtml(r.label)}</span>
+          <span class="ledger-tag tag-ok">${escHtml(r.total_sec)}s</span>
         </div>
         <div class="cmp-card-imgs">
-          <div class="cmp-img-box"><div class="cmp-img-lbl">Optimized Mask</div><img src="${r.best_panels.mask_png}" alt="Mask" /></div>
-          <div class="cmp-img-box"><div class="cmp-img-lbl">Printed Wafer Resist</div><img src="${r.best_panels.wafer_png}" alt="Wafer" /></div>
+          <div class="cmp-img-box"><div class="cmp-img-lbl">Optimized Mask</div><img src="${escHtml(r.best_panels.mask_png)}" alt="Mask" /></div>
+          <div class="cmp-img-box"><div class="cmp-img-lbl">Printed Wafer Resist</div><img src="${escHtml(r.best_panels.wafer_png)}" alt="Wafer" /></div>
         </div>
         <table class="data-table">
           <tbody>
-            <tr><td class="muted-xs">Composite Score</td><td class="mono">${bm.composite_score.toFixed(1)} → <strong>${om.composite_score.toFixed(1)}</strong> (−${r.improvement_pct}%)</td></tr>
+            <tr><td class="muted-xs">Composite Score</td><td class="mono">${bm.composite_score.toFixed(1)} → <strong>${om.composite_score.toFixed(1)}</strong> (${fmtDeltaPct(r.improvement_pct, 1)})</td></tr>
             <tr><td class="muted-xs">Mean / Max EPE</td><td class="mono">${bm.epe_mean_nm.toFixed(1)} → <strong>${om.epe_mean_nm.toFixed(1)} nm</strong> (max ${om.epe_max_nm.toFixed(0)} nm)</td></tr>
             <tr><td class="muted-xs">L2 Pattern Error</td><td class="mono">${bm.l2_pct.toFixed(2)}% → <strong>${om.l2_pct.toFixed(2)}%</strong></td></tr>
             <tr><td class="muted-xs">PVBand (Focus/Dose)</td><td class="mono">${bm.pvband_pct.toFixed(1)}% → <strong>${om.pvband_pct.toFixed(1)}%</strong></td></tr>
-            <tr><td class="muted-xs">Mask Rects (MRC)</td><td class="mono">${om.mrc_shots} rects</td></tr>
+            <tr><td class="muted-xs">Mask Rects (MRC)</td><td class="mono">${escHtml(om.mrc_shots)} rects</td></tr>
           </tbody>
         </table>
         <div class="btn-row" style="margin-top:10px;">
-          ${r.exports?.gds_url ? `<a class="btn btn-primary btn-xs" href="${r.exports.gds_url}" download>Download .GDS</a>` : ""}
-          ${r.exports?.script_url ? `<a class="btn btn-subtle btn-xs" href="${r.exports.script_url}" target="_blank">S-Litho Script</a>` : ""}
+          ${r.exports?.report_url ? `<a class="btn btn-subtle btn-xs" href="${safeRelUrl(r.exports.report_url)}" target="_blank">Lab Report</a>` : ""}
+          ${r.exports?.gds_url ? `<a class="btn btn-primary btn-xs" href="${safeRelUrl(r.exports.gds_url)}" download>Download .GDS</a>` : ""}
+          ${r.exports?.script_url ? `<a class="btn btn-subtle btn-xs" href="${safeRelUrl(r.exports.script_url)}" target="_blank">S-Litho Script</a>` : ""}
         </div>
       </div>`;
     })
@@ -2126,7 +2317,7 @@ function exportCompactData(fmt) {
     for (const r of data.runs) {
       if (!r.ok) continue;
       rows.push([
-        `"${r.label}"`, r.total_sec, r.baseline_metrics.composite_score, r.best_metrics.composite_score,
+        `"${String(r.label ?? "").replace(/"/g, '""')}"`, r.total_sec, r.baseline_metrics.composite_score, r.best_metrics.composite_score,
         r.baseline_metrics.epe_mean_nm, r.best_metrics.epe_mean_nm, r.baseline_metrics.l2_pct,
         r.best_metrics.l2_pct, r.best_metrics.pvband_pct, r.best_metrics.mrc_shots,
       ]);
@@ -2144,10 +2335,12 @@ function exportCompactData(fmt) {
     filename = `autolitho_compare_${data.layout.id}.json`;
   }
   const blob = new Blob([content], { type: mime });
+  const objUrl = URL.createObjectURL(blob);
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
+  a.href = objUrl;
   a.download = filename;
   a.click();
+  setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
 }
 
 /* ---------------- ICCAD 2013 BENCHMARKS (1-CLICK LOAD) ---------------- */
@@ -2165,7 +2358,7 @@ async function loadIccadBenchmarks() {
     row.innerHTML = items
       .map(
         (b) =>
-          `<button class="btn btn-subtle btn-sm mono" data-iccad="${b.file}" title="Load ${b.file} (${(b.size_bytes / 1024).toFixed(1)} KB)">${b.name}</button>`
+          `<button class="btn btn-subtle btn-sm mono" data-iccad="${escHtml(b.file)}" title="Load ${escHtml(b.file)} (${(b.size_bytes / 1024).toFixed(1)} KB)">${escHtml(b.name)}</button>`
       )
       .join("");
     row.querySelectorAll("[data-iccad]").forEach((btn) => {
@@ -2175,10 +2368,10 @@ async function loadIccadBenchmarks() {
     if (simpleSel) {
       simpleSel.innerHTML =
         `<option value="">Load ICCAD 2013 Contest Clip…</option>` +
-        items.map((b) => `<option value="${b.file}">ICCAD 2013 · ${b.name}</option>`).join("");
+        items.map((b) => `<option value="${escHtml(b.file)}">ICCAD 2013 · ${escHtml(b.name)}</option>`).join("");
     }
   } catch (err) {
-    row.innerHTML = `<span class="muted-xs mono">Could not list ICCAD2013: ${err.message}</span>`;
+    row.innerHTML = `<span class="muted-xs mono">Could not list ICCAD2013: ${escHtml(err.message)}</span>`;
   }
 }
 
@@ -2336,20 +2529,26 @@ function connectInteractivePty(onOpenCb = null) {
   const ws = new WebSocket(url);
   state.ptySocket = ws;
   ws.onopen = () => {
+    if (state.ptySocket !== ws) return;
     if (dot) dot.className = "status-dot dot-ok";
     if (lbl) lbl.textContent = "Connected (Live PTY)";
     if (typeof onOpenCb === "function") {
       setTimeout(() => {
-        if (ws.readyState === 1) onOpenCb();
+        if (state.ptySocket === ws && ws.readyState === 1) onOpenCb(ws);
       }, 450);
     }
   };
-  ws.onmessage = (ev) => appendPtyText(ev.data);
+  ws.onmessage = (ev) => {
+    if (state.ptySocket !== ws) return;
+    appendPtyText(ev.data);
+  };
   ws.onerror = () => {
+    if (state.ptySocket !== ws) return;
     if (dot) dot.className = "status-dot dot-err";
     if (lbl) lbl.textContent = "Connection Error";
   };
   ws.onclose = () => {
+    if (state.ptySocket !== ws) return;
     if (dot) dot.className = "status-dot dot-muted";
     if (lbl) lbl.textContent = "Disconnected";
   };
@@ -2357,8 +2556,9 @@ function connectInteractivePty(onOpenCb = null) {
 
 function disconnectInteractivePty() {
   if (state.ptySocket) {
-    try { state.ptySocket.close(); } catch (_) {}
+    const old = state.ptySocket;
     state.ptySocket = null;
+    try { old.close(); } catch (_) {}
   }
 }
 
@@ -2374,8 +2574,8 @@ function sendPtyCommand() {
   }
   state.ptyHistIdx = -1;
   if (!state.ptySocket || state.ptySocket.readyState !== 1) {
-    connectInteractivePty(() => {
-      if (cmd) state.ptySocket.send(cmd + "\n");
+    connectInteractivePty((sock) => {
+      if (cmd && sock && sock.readyState === 1) sock.send(cmd + "\n");
     });
     return;
   }
@@ -2413,10 +2613,14 @@ async function quickUploadInSimpleMode(file) {
     const fd = new FormData();
     fd.append("file", file);
     fd.append("name", file.name.replace(/\.[^.]+$/, ""));
-    const isGds = /\.gds2?$/i.test(file.name);
+    const isGds = /\.gds(2|ii)?$/i.test(file.name);
     const endpoint = isGds ? "/api/layouts/import-gds" : "/api/layouts/import-image";
-    if (isGds) fd.append("window_nm", "3200");
-    else fd.append("window_nm", "3200");
+    if (!isGds) fd.append("window_nm", "3200");
+    fd.append("wavelength_nm", $("optWavelength")?.value || "193");
+    fd.append("na", $("optNA")?.value || "1.35");
+    fd.append("dose_nominal", $("optDose")?.value || "45");
+    fd.append("immersion_index", $("optImmersion")?.value || "1.44");
+    fd.append("source_type", $("optSourceType")?.value || "quasar");
     const res = await apiFetch(endpoint, { method: "POST", body: fd });
     state.layouts = res.layouts;
     state.selectedLayoutId = res.layout.id;
@@ -2458,7 +2662,7 @@ async function triggerDirectGuiFromStudio() {
   }
 }
 
-/* ---------------- v5: EXACT PART LENGTHS, LIVE VIEWPORT NM RULER & SCALE BAR ---------------- */
+/* ---------------- EXACT PART LENGTHS, LIVE VIEWPORT NM RULER & SCALE BAR ---------------- */
 
 function updateScaleBars(windowNm = 3200) {
   const barNm = Math.round(Number(windowNm || 3200) / 4);
@@ -2534,8 +2738,8 @@ function renderDimensionsTable(rects = [], windowNm = 3200) {
       const roleColor = role === "main" ? "#93c5fd" : (role === "mousebite" ? "#fda4af" : "#fcd34d");
       const pinnedCls = state.pinnedDimIdx === idx ? " pinned" : "";
       return `<tr class="dim-row-interactive${pinnedCls}" data-dim-idx="${idx}" title="Hover to preview · Click to pin highlight on Panels 01 &amp; 02">
-        <td class="mono">${r.name || `f${idx}`}</td>
-        <td class="mono" style="color:${roleColor};">${role}${r.polarity < 0 ? " (−)" : ""}</td>
+        <td class="mono">${escHtml(r.name || `f${idx}`)}</td>
+        <td class="mono" style="color:${roleColor};">${escHtml(role)}${r.polarity < 0 ? " (−)" : ""}</td>
         <td class="mono"><strong>${w.toFixed(0)} × ${h.toFixed(0)}</strong> nm</td>
         <td class="mono">(${cx >= 0 ? "+" : ""}${cx.toFixed(0)}, ${cy >= 0 ? "+" : ""}${cy.toFixed(0)})</td>
         <td class="mono">${areaUm2.toFixed(3)} µm²</td>
@@ -2568,7 +2772,7 @@ function initViewportRulers() {
 
   function pxToNm(frame, clientX, clientY) {
     const r = frame.getBoundingClientRect();
-    const win = parseFloat($("optWindow")?.value || "3200");
+    const win = Number(state.lastDimWindowNm || parseFloat($("optWindow")?.value || "1600"));
     const u = Math.max(0, Math.min(1, (clientX - r.left) / Math.max(r.width, 1)));
     const v = Math.max(0, Math.min(1, (clientY - r.top) / Math.max(r.height, 1)));
     return {
@@ -2689,7 +2893,7 @@ function drawCutlineSvg(res) {
   `;
 }
 
-/* ---------------- v5: EXPOSURE & ILLUMINATION TOOL (LIVE PUPIL PREVIEW + PRESETS) ---------------- */
+/* ---------------- EXPOSURE & ILLUMINATION TOOL (LIVE PUPIL PREVIEW + PRESETS) ---------------- */
 
 function refreshExposureLabels() {
   const st = $("optSourceType")?.value || "conventional";
@@ -2701,9 +2905,9 @@ function refreshExposureLabels() {
     quadrupole: "Quad",
     quasar: "Quasar",
   };
-  const lam = $("optWavelength")?.value || "405";
-  const na = Number($("optNA")?.value || "0.4").toFixed(2);
-  const imm = Number($("optImmersion")?.value || "1.0");
+  const lam = $("optWavelength")?.value || "193";
+  const na = Number($("optNA")?.value || "1.35").toFixed(2);
+  const imm = Number($("optImmersion")?.value || "1.44");
   const immTxt = imm > 1.01 ? ` · Imm ${imm.toFixed(2)}` : "";
   if ($("opticsSummaryTag")) {
     $("opticsSummaryTag").textContent = `${lam}nm · NA ${na} · ${shortMap[st] || st} ▾`;
@@ -2711,6 +2915,11 @@ function refreshExposureLabels() {
   if ($("compactExpPill")) {
     $("compactExpPill").textContent = `${lam}nm · NA ${na} · ${shortMap[st] || st}${immTxt}`;
   }
+  if ($("gdsOpticsNote")) {
+    $("gdsOpticsNote").value = `${lam} nm · NA ${na}`;
+  }
+  const winNm = parseFloat($("optWindow")?.value || "1600");
+  if (Number.isFinite(winNm) && winNm > 0) updateScaleBars(winNm);
   updateBatchExposureBadge();
 }
 
@@ -2810,19 +3019,20 @@ async function loadExposurePresets() {
     state.exposurePresets = data.presets || [];
     sel.innerHTML =
       `<option value="">Custom Exposure Setup</option>` +
-      state.exposurePresets.map((p) => `<option value="${p.id}">${p.name}</option>`).join("");
+      state.exposurePresets.map((p) => `<option value="${escHtml(p.id)}">${escHtml(p.name)}</option>`).join("");
   } catch (_) {}
 }
 
 function applyExposurePreset(presetId) {
   const p = state.exposurePresets.find((x) => x.id === presetId);
   if (!p) return;
-  applyExposureValues(p);
+  applyExposureValues(p, false);
   if ($("expReasonText")) $("expReasonText").textContent = `Applied preset: ${p.name}`;
   runManualSim(null);
 }
 
-function applyExposureValues(p) {
+function applyExposureValues(p, resetPresetSelect = true) {
+  if (resetPresetSelect && $("expPresetSelect")) $("expPresetSelect").value = "";
   $("optWavelength").value = p.wavelength_nm;
   $("optNA").value = p.na;
   if ($("optImmersion")) $("optImmersion").value = p.immersion_index;
@@ -2903,7 +3113,7 @@ function drawPupilCanvas() {
   }
 }
 
-/* ---------------- v5: LOCAL OPTICAL VS SYNOPSYS S-LITHO CALIBRATION BENCHMARK ---------------- */
+/* ---------------- LOCAL OPTICAL VS SYNOPSYS S-LITHO CALIBRATION BENCHMARK ---------------- */
 
 async function runCalibrationBenchmark() {
   const btn = $("btnRunCalibBench");
@@ -2916,26 +3126,26 @@ async function runCalibrationBenchmark() {
       method: "POST",
       body: JSON.stringify({
         layout_ids: ["isolated_bar", "h_bar_pullback", "l_bend_elbow", "t_junction"],
-        optics: readOpticsOverride(),
+        optics: null,
       }),
     });
     if ($("calibNote")) $("calibNote").textContent = res.note;
     sumRow.classList.remove("hidden");
     sumRow.innerHTML = `
       <div class="pol-item"><div class="pol-k">Comparison Mode</div><div class="pol-v" style="font-size:12px;">${res.mode === "LIVE_CAMPUS_COMPARISON" ? "LIVE S-LITHO" : "OFFLINE REF"}</div></div>
-      <div class="pol-item"><div class="pol-k">Mean EPE Difference</div><div class="pol-v">${res.summary.mean_epe_diff_nm ?? "—"} nm</div></div>
-      <div class="pol-item"><div class="pol-k">Mean Wafer IoU</div><div class="pol-v" style="color:#38bdf8;">${res.summary.mean_wafer_iou_pct != null ? res.summary.mean_wafer_iou_pct + "%" : "—"}</div></div>
-      <div class="pol-item"><div class="pol-k">Local Speedup vs S-Litho</div><div class="pol-v" style="color:#22b26c;">${res.summary.mean_speedup_x ?? "—"}× faster</div></div>
+      <div class="pol-item"><div class="pol-k">Mean EPE Difference</div><div class="pol-v">${escHtml(res.summary.mean_epe_diff_nm ?? "—")} nm</div></div>
+      <div class="pol-item"><div class="pol-k">Mean Wafer IoU</div><div class="pol-v" style="color:#38bdf8;">${res.summary.mean_wafer_iou_pct != null ? escHtml(res.summary.mean_wafer_iou_pct) + "%" : "—"}</div></div>
+      <div class="pol-item"><div class="pol-k">Local Speedup vs S-Litho</div><div class="pol-v" style="color:#22b26c;">${escHtml(res.summary.mean_speedup_x ?? "—")}× faster</div></div>
     `;
     const rowsHtml = res.rows
       .map(
         (r) => `<tr>
-          <td><strong>${r.layout_name}</strong></td>
-          <td class="mono">${r.local_score} vs ${r.slitho_score ?? "—"}</td>
-          <td class="mono">${r.local_epe_nm} nm vs ${r.slitho_epe_nm ?? "—"} nm ${r.epe_diff_nm !== null ? `(Δ ${r.epe_diff_nm} nm)` : ""}</td>
-          <td class="mono">${r.local_l2_pct}% vs ${r.slitho_l2_pct ?? "—"}%</td>
-          <td class="mono">${r.wafer_iou_pct !== null ? `<strong>${r.wafer_iou_pct}%</strong>` : "On-campus live"}</td>
-          <td class="mono">${(r.local_sec * 1000).toFixed(0)} ms vs ${r.slitho_sec ?? "—"} s (${r.speedup_x ?? "—"}×)</td>
+          <td><strong>${escHtml(r.layout_name)}</strong></td>
+          <td class="mono">${escHtml(r.local_score)} vs ${escHtml(r.slitho_score ?? "—")}</td>
+          <td class="mono">${escHtml(r.local_epe_nm)} nm vs ${escHtml(r.slitho_epe_nm ?? "—")} nm ${r.epe_diff_nm !== null ? `(Δ ${escHtml(r.epe_diff_nm)} nm)` : ""}</td>
+          <td class="mono">${escHtml(r.local_l2_pct)}% vs ${escHtml(r.slitho_l2_pct ?? "—")}%</td>
+          <td class="mono">${r.wafer_iou_pct !== null ? `<strong>${escHtml(r.wafer_iou_pct)}%</strong>` : "On-campus live"}</td>
+          <td class="mono">${(r.local_sec * 1000).toFixed(0)} ms vs ${escHtml(r.slitho_sec ?? "—")} s (${escHtml(r.speedup_x ?? "—")}×)</td>
         </tr>`
       )
       .join("");
@@ -2945,16 +3155,16 @@ async function runCalibrationBenchmark() {
         <tbody>${rowsHtml}</tbody>
       </table>
       <p class="help-copy" style="margin-top:10px;">
-        <strong>Takeaway:</strong> Local Abbe-Hopkins ran <strong>${res.summary.mean_speedup_x ?? "50–150"}× faster</strong> (mean EPE delta ${res.summary.mean_epe_diff_nm ?? "—"} nm) for rapid offline exploration at home, while Campus Synopsys S-Litho provides full physical resist &amp; 3D verification signoff.
+        <strong>Takeaway:</strong> Local Abbe-Hopkins ran <strong>${escHtml(res.summary.mean_speedup_x ?? "50–150")}× faster</strong> (mean EPE delta ${escHtml(res.summary.mean_epe_diff_nm ?? "—")} nm) for rapid offline exploration at home, while Campus Synopsys S-Litho provides full physical resist &amp; 3D verification signoff.
       </p>`;
   } catch (err) {
-    wrap.innerHTML = `<div class="empty-state" style="color:#fda4af;">Benchmark error: ${err.message}</div>`;
+    wrap.innerHTML = `<div class="empty-state" style="color:#fda4af;">Benchmark error: ${escHtml(err.message)}</div>`;
   } finally {
     btn.disabled = false;
   }
 }
 
-/* ---------------- v5: OVERNIGHT AUTONOMOUS BATCH QUEUE ---------------- */
+/* ---------------- OVERNIGHT AUTONOMOUS BATCH QUEUE ---------------- */
 
 function renderBatchChecklist(preselectIds = null) {
   const host = $("batchMaskChecklist");
@@ -2969,8 +3179,8 @@ function renderBatchChecklist(preselectIds = null) {
   host.innerHTML = state.layouts
     .map(
       (l) => `<div class="batch-chk-item">
-        <label><input type="checkbox" class="batch-lay-chk" value="${l.id}" ${prevChecked.has(l.id) ? "checked" : ""} />
-        <span>${l.name}</span></label>
+        <label><input type="checkbox" class="batch-lay-chk" value="${escHtml(l.id)}" ${prevChecked.has(l.id) ? "checked" : ""} />
+        <span>${escHtml(l.name)}</span></label>
         <span class="mono muted-xs">${l.is_custom ? "CUSTOM" : "BUILT-IN"}</span>
       </div>`
     )
@@ -2996,12 +3206,17 @@ function setBatchSelection(mode) {
 
 async function selectAllIccadForBatch() {
   const msg = $("batchFormMsg");
+  const btn = $("btnBatchSelIccad");
+  if (btn) btn.disabled = true;
   if (msg) msg.textContent = "Loading all 10 published ICCAD 2013 benchmarks into queue…";
   try {
     const list = (await apiFetch("/api/benchmarks/iccad2013")).benchmarks || [];
     const addedIds = new Set(Array.from(document.querySelectorAll(".batch-lay-chk:checked")).map((c) => c.value));
     for (const b of list) {
-      const existing = state.layouts.find((l) => l.name.includes(b.name));
+      const slug = b.name.toLowerCase().replace(/[^a-z0-9_-]+/g, "_").replace(/^_+|_+$/g, "");
+      const targetId = `iccad_${slug}`;
+      const targetName = `ICCAD2013 · ${b.name}`;
+      const existing = state.layouts.find((l) => l.id === targetId || l.name === targetName);
       if (existing) {
         addedIds.add(existing.id);
       } else {
@@ -3019,6 +3234,8 @@ async function selectAllIccadForBatch() {
     if (msg) msg.textContent = `Added all ${list.length} ICCAD 2013 clips to the overnight queue!`;
   } catch (err) {
     if (msg) msg.textContent = `Could not load ICCAD suite: ${err.message}`;
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -3052,13 +3269,15 @@ async function startOvernightBatch() {
   const solvers = Array.from(document.querySelectorAll(".batch-solver-chk:checked")).map((c) => c.value);
   const engineSel = $("batchEngineSelect")?.value || "local";
   const msg = $("batchFormMsg");
+  const startBtn = $("btnBatchStart");
   if (!layoutIds.length) { msg.textContent = "Select at least one mask layout first."; return; }
   if (!solvers.length && engineSel !== "remote_detached") { msg.textContent = "Select at least one solver first."; return; }
 
-  // Detached Remote Linux Server mode (close laptop and leave the server running all night!)
-  if (engineSel === "remote_detached") {
-    msg.textContent = "Uploading masks & launching detached nohup daemon on remote Linux server…";
-    try {
+  if (startBtn) startBtn.disabled = true;
+  try {
+    // Detached Remote Linux Server mode (close laptop and leave the server running all night!)
+    if (engineSel === "remote_detached") {
+      msg.textContent = "Uploading masks & launching detached nohup daemon (Mirjalili GWO on S-Litho) on remote Linux server…";
       const res = await apiFetch("/api/batch/remote/start", {
         method: "POST",
         body: JSON.stringify({
@@ -3066,7 +3285,7 @@ async function startOvernightBatch() {
           layout_ids: layoutIds,
           solvers: ["gwo_opc"],
           engine_mode: "slitho",
-          iterations: parseInt($("batchItersInput")?.value || "4", 10),
+          iterations: parseInt($("batchItersInput")?.value || "60", 10),
           max_hours: parseFloat($("batchHoursInput")?.value || "8"),
           auto_exposure_per_mask: Boolean($("batchAutoExposure")?.checked),
           optics: readOpticsOverride(),
@@ -3074,13 +3293,9 @@ async function startOvernightBatch() {
       });
       msg.textContent = res.note;
       await checkRemoteServerBatches();
-    } catch (err) {
-      msg.textContent = `Detached server launch error: ${err.message}`;
+      return;
     }
-    return;
-  }
 
-  try {
     const res = await apiFetch("/api/batch/start", {
       method: "POST",
       body: JSON.stringify({
@@ -3088,7 +3303,7 @@ async function startOvernightBatch() {
         layout_ids: layoutIds,
         solvers,
         engine_mode: engineSel,
-        iterations: parseInt($("batchItersInput")?.value || "4", 10),
+        iterations: parseInt($("batchItersInput")?.value || "60", 10),
         max_hours: parseFloat($("batchHoursInput")?.value || "8"),
         use_playbook: Boolean($("batchUsePlaybook")?.checked),
         auto_exposure_per_mask: Boolean($("batchAutoExposure")?.checked),
@@ -3101,7 +3316,11 @@ async function startOvernightBatch() {
     loadBatchArchive();
     msg.textContent = `Overnight batch started (${res.batch.items.length} total jobs). Safe to leave running!`;
   } catch (err) {
-    msg.textContent = `Could not start batch: ${err.message}`;
+    msg.textContent = engineSel === "remote_detached"
+      ? `Detached server launch error: ${err.message}`
+      : `Could not start batch: ${err.message}`;
+  } finally {
+    if (startBtn) startBtn.disabled = false;
   }
 }
 
@@ -3113,7 +3332,7 @@ async function checkRemoteServerBatches() {
   try {
     const res = await apiFetch("/api/batch/remote/list");
     if (!res.ok) {
-      box.innerHTML = `<div class="feedback-box mono err">Off-campus or unreachable: ${res.error || "connect on campus Wi-Fi"}</div>`;
+      box.innerHTML = `<div class="feedback-box mono err">Off-campus or unreachable: ${escHtml(res.error || "connect on campus Wi-Fi")}</div>`;
       return;
     }
     const list = res.batches || [];
@@ -3126,14 +3345,14 @@ async function checkRemoteServerBatches() {
         const done = (b.items || []).filter((i) => i.status === "done").length;
         return `<div class="ledger-row ${b.daemon_alive ? "kept" : ""}" style="margin-bottom:6px;">
           <div class="ledger-top">
-            <span class="ledger-act">[SERVER PID ${b.pid}] ${b.name}</span>
+            <span class="ledger-act">[SERVER PID ${escHtml(b.pid)}] ${escHtml(b.name)}</span>
             <div class="btn-row">
-              <span class="ledger-tag ${b.daemon_alive ? "tag-ok" : "tag-rev"}">${b.daemon_alive ? "RUNNING ON LINUX" : (b.status || "DONE").toUpperCase()}</span>
-              <button class="btn btn-primary btn-xs" data-pull-rem="${b.batch_id}" title="Download state, CSV &amp; all .GDS masks from Linux server directly into AutoLitho Studio">Pull &amp; Open in App</button>
-              ${b.daemon_alive ? `<button class="btn btn-subtle btn-xs" data-stop-rem="${b.batch_id}">Stop Safely</button>` : ""}
+              <span class="ledger-tag ${b.daemon_alive ? "tag-ok" : "tag-rev"}">${b.daemon_alive ? "RUNNING ON LINUX" : escHtml(String(b.status || "DONE").toUpperCase())}</span>
+              <button class="btn btn-primary btn-xs" data-pull-rem="${escHtml(b.batch_id)}" title="Download state, CSV &amp; all .GDS masks from Linux server directly into AutoLitho Studio">Pull &amp; Open in App</button>
+              ${b.daemon_alive ? `<button class="btn btn-subtle btn-xs" data-stop-rem="${escHtml(b.batch_id)}">Stop Safely</button>` : ""}
             </div>
           </div>
-          <div class="ledger-sub">${b.host} · ${done}/${(b.items || []).length} masks done · ${b.elapsed_sec}s · ~/autolitho/batches/${b.batch_id}/</div>
+          <div class="ledger-sub">${escHtml(b.host)} · ${done}/${(b.items || []).length} masks done · ${escHtml(b.elapsed_sec)}s · ~/autolitho/batches/${escHtml(b.batch_id)}/</div>
         </div>`;
       })
       .join("");
@@ -3143,7 +3362,7 @@ async function checkRemoteServerBatches() {
         btn.disabled = true;
         btn.textContent = "Pulling…";
         try {
-          const pulled = await apiFetch(`/api/batch/remote/${bid}/pull`, { method: "POST" });
+          const pulled = await apiFetch(`/api/batch/remote/${encodeURIComponent(bid)}/pull`, { method: "POST" });
           renderBatchState(pulled.batch);
           await loadBatchArchive();
           if ($("batchFormMsg")) {
@@ -3160,19 +3379,23 @@ async function checkRemoteServerBatches() {
     });
     box.querySelectorAll("[data-stop-rem]").forEach((btn) => {
       btn.onclick = async () => {
-        await apiFetch(`/api/batch/remote/${btn.dataset.stopRem}/stop`, { method: "POST" });
-        await checkRemoteServerBatches();
+        try {
+          await apiFetch(`/api/batch/remote/${encodeURIComponent(btn.dataset.stopRem)}/stop`, { method: "POST" });
+          await checkRemoteServerBatches();
+        } catch (err) {
+          if ($("batchFormMsg")) $("batchFormMsg").textContent = `Remote stop failed: ${err.message}`;
+        }
       };
     });
   } catch (err) {
-    box.innerHTML = `<div class="feedback-box mono err">Remote check error: ${err.message}</div>`;
+    box.innerHTML = `<div class="feedback-box mono err">Remote check error: ${escHtml(err.message)}</div>`;
   }
 }
 
 async function controlBatch(action) {
   if (!state.activeBatchId) return;
   try {
-    const res = await apiFetch(`/api/batch/${state.activeBatchId}/${action}`, { method: "POST" });
+    const res = await apiFetch(`/api/batch/${encodeURIComponent(state.activeBatchId)}/${encodeURIComponent(action)}`, { method: "POST" });
     renderBatchState(res.batch);
     if (action === "resume") startBatchPolling(res.batch.batch_id);
     loadBatchArchive();
@@ -3182,13 +3405,17 @@ async function controlBatch(action) {
 }
 
 function startBatchPolling(batchId) {
-  if (state.batchPollTimer) clearInterval(state.batchPollTimer);
-  state.batchPollTimer = setInterval(async () => {
+  if (state.batchPollTimer) {
+    clearTimeout(state.batchPollTimer);
+    state.batchPollTimer = null;
+  }
+  let consecutiveErrors = 0;
+  const poll = async () => {
     try {
-      const res = await apiFetch(`/api/batch/${batchId}`);
+      const res = await apiFetch(`/api/batch/${encodeURIComponent(batchId)}`);
+      consecutiveErrors = 0;
       renderBatchState(res.batch);
       if (!["running", "paused", "stopping"].includes(res.batch.status)) {
-        clearInterval(state.batchPollTimer);
         state.batchPollTimer = null;
         loadBatchArchive();
         const doneCnt = (res.batch.items || []).filter((i) => i.status === "done").length;
@@ -3196,9 +3423,18 @@ function startBatchPolling(batchId) {
           `Overnight Batch ${String(res.batch.status || "finished").toUpperCase()}`,
           `${res.batch.name}: ${doneCnt}/${(res.batch.items || []).length} masks completed.`
         );
+        return;
       }
-    } catch (_) {}
-  }, 1800);
+    } catch (_) {
+      consecutiveErrors += 1;
+      if (consecutiveErrors >= 8) {
+        state.batchPollTimer = null;
+        return;
+      }
+    }
+    state.batchPollTimer = setTimeout(poll, 1800);
+  };
+  state.batchPollTimer = setTimeout(poll, 1800);
 }
 
 function renderBatchState(b) {
@@ -3208,7 +3444,7 @@ function renderBatchState(b) {
   const done = items.filter((i) => i.status === "done" || i.status === "failed").length;
   const pct = items.length ? Math.round((100 * done) / items.length) : 0;
   if ($("batchProgBar")) $("batchProgBar").style.width = `${pct}%`;
-  if ($("batchActiveTag")) $("batchActiveTag").textContent = `${b.name} · ${b.status.toUpperCase()} (${done}/${items.length})`;
+  if ($("batchActiveTag")) $("batchActiveTag").textContent = `${b.name} · ${String(b.status || "").toUpperCase()} (${done}/${items.length})`;
 
   const avgPer = done > 0 ? (b.elapsed_sec || 0) / done : 0;
   const remSec = Math.round(avgPer * Math.max(0, items.length - done));
@@ -3220,39 +3456,45 @@ function renderBatchState(b) {
   }
 
   const isRunning = b.status === "running";
-  const isPaused = b.status === "paused" || b.status === "interrupted" || b.status === "stopped";
-  $("btnBatchStart")?.classList.toggle("hidden", isRunning || b.status === "paused");
+  const isStopping = b.status === "stopping";
+  const isResumable = ["paused", "interrupted", "stopped", "budget_reached"].includes(b.status);
+  $("btnBatchStart")?.classList.toggle("hidden", isRunning || isStopping || b.status === "paused");
   $("btnBatchPause")?.classList.toggle("hidden", !isRunning);
-  $("btnBatchResume")?.classList.toggle("hidden", !isPaused || done >= items.length);
+  $("btnBatchResume")?.classList.toggle("hidden", !isResumable || done >= items.length);
   $("btnBatchStop")?.classList.toggle("hidden", !(isRunning || b.status === "paused"));
 
-  if (done > 0 && $("batchMorningExports")) {
-    $("batchMorningExports").classList.remove("hidden");
-    $("linkBatchReport").href = `/api/batch/${b.batch_id}/report`;
-    $("linkBatchCsv").href = `/api/batch/${b.batch_id}/csv`;
-    $("linkBatchZip").href = `/api/batch/${b.batch_id}/zip`;
+  if ($("batchMorningExports")) {
+    $("batchMorningExports").classList.toggle("hidden", done === 0);
+    if (done > 0) {
+      const encBid = encodeURIComponent(b.batch_id);
+      $("linkBatchReport").href = `/api/batch/${encBid}/report`;
+      $("linkBatchCsv").href = `/api/batch/${encBid}/csv`;
+      $("linkBatchZip").href = `/api/batch/${encBid}/zip`;
+    }
   }
 
+  const hasVal = (v) => v !== "" && v !== null && v !== undefined;
   const body = $("batchTableBody");
   if (!body) return;
   body.innerHTML = items
     .map((it, idx) => {
-      const cls = it.status === "done" ? "tag-ok" : (it.status === "failed" ? "tag-rev" : "");
+      const stStr = String(it.status || "pending");
+      const cls = stStr === "done" ? "tag-ok" : (stStr === "failed" ? "tag-rev" : "");
       return `<tr>
         <td class="mono">${idx + 1}</td>
-        <td>${it.layout_name}</td>
-        <td class="mono">${it.solver}</td>
-        <td><span class="ledger-tag ${cls}">${it.status.toUpperCase()}</span></td>
-        <td class="mono">${it.opt_score !== "" ? `${it.base_score}→<strong>${it.opt_score}</strong>` : "—"}</td>
-        <td class="mono">${it.improvement_pct !== "" ? `−${it.improvement_pct}%` : "—"}</td>
-        <td class="mono">${it.opt_epe_nm !== "" ? `${it.opt_epe_nm} nm` : "—"}</td>
-        <td class="mono">${it.runtime_sec !== "" ? `${it.runtime_sec}s` : "—"}</td>
+        <td>${escHtml(it.layout_name)}</td>
+        <td class="mono">${escHtml(it.solver)}</td>
+        <td><span class="ledger-tag ${cls}">${escHtml(stStr.toUpperCase())}</span></td>
+        <td class="mono">${hasVal(it.opt_score) ? `${escHtml(it.base_score)}→<strong>${escHtml(it.opt_score)}</strong>` : "—"}</td>
+        <td class="mono">${hasVal(it.improvement_pct) ? fmtDeltaPct(it.improvement_pct, 1) : "—"}</td>
+        <td class="mono">${hasVal(it.opt_epe_nm) ? `${escHtml(it.opt_epe_nm)} nm` : "—"}</td>
+        <td class="mono">${hasVal(it.runtime_sec) ? `${escHtml(it.runtime_sec)}s` : "—"}</td>
         <td class="mono">${
           it.gds_file
-            ? `<button class="text-btn" data-load-pulled-batch="${b.batch_id}" data-load-pulled-gds="${it.gds_file}">Load in Work</button>${it.run_id ? ` · <a class="text-btn" href="/api/export/${it.run_id}/gds" download>.GDS</a>` : ""}`
+            ? `<button class="text-btn" data-load-pulled-batch="${escHtml(b.batch_id)}" data-load-pulled-gds="${escHtml(it.gds_file)}">Load in Work</button>${it.run_id ? ` · <a class="text-btn" href="/api/export/${encodeURIComponent(it.run_id)}/gds" download>.GDS</a>` : ""}`
             : it.gds_url
-            ? `<a class="text-btn" href="${it.gds_url}" download>.GDS</a> · <a class="text-btn" href="${it.report_url}" target="_blank">Rpt</a>`
-            : (it.error ? `<span title="${it.error}" style="color:#fda4af;">Err</span>` : "—")
+            ? `<a class="text-btn" href="${safeRelUrl(it.gds_url)}" download>.GDS</a> · <a class="text-btn" href="${safeRelUrl(it.report_url)}" target="_blank">Rpt</a>`
+            : (it.error ? `<span title="${escHtml(it.error)}" style="color:#fda4af;">Err</span>` : "—")
         }</td>
       </tr>`;
     })
@@ -3260,13 +3502,14 @@ function renderBatchState(b) {
   body.querySelectorAll("[data-load-pulled-gds]").forEach((btn) => {
     btn.onclick = async () => {
       try {
-        const res = await apiFetch(`/api/batch/remote/${btn.dataset.loadPulledBatch}/load-gds`, {
+        const res = await apiFetch(`/api/batch/remote/${encodeURIComponent(btn.dataset.loadPulledBatch)}/load-gds`, {
           method: "POST",
-          body: JSON.stringify({ gds_file: btn.dataset.loadPulledGds, window_nm: 3200 }),
+          body: JSON.stringify({ gds_file: btn.dataset.loadPulledGds }),
         });
         state.layouts = res.layouts;
         state.layoutTab = "custom";
         state.selectedLayoutId = res.layout.id;
+        syncOpticsInputsFromLayout(res.layout);
         renderLayoutList();
         populateCompactLayoutSelect();
         switchView("studio");
@@ -3289,25 +3532,30 @@ async function loadBatchArchive() {
       return;
     }
     host.innerHTML = items
-      .map(
-        (b) => `<div class="ledger-row ${b.status === "completed" ? "kept" : "reverted"}">
+      .map((b) => {
+        const encBid = encodeURIComponent(b.batch_id);
+        return `<div class="ledger-row ${b.status === "completed" ? "kept" : "reverted"}">
           <div class="ledger-top">
-            <span class="ledger-act">${b.name}</span>
+            <span class="ledger-act">${escHtml(b.name)}</span>
             <div class="btn-row">
-              <button class="btn btn-subtle btn-xs" data-view-batch="${b.batch_id}">Inspect</button>
-              <a class="btn btn-subtle btn-xs" href="/api/batch/${b.batch_id}/report" target="_blank">Morning Report</a>
-              <a class="btn btn-subtle btn-xs" href="/api/batch/${b.batch_id}/zip" download>.ZIP</a>
+              <button class="btn btn-subtle btn-xs" data-view-batch="${escHtml(b.batch_id)}">Inspect</button>
+              <a class="btn btn-subtle btn-xs" href="/api/batch/${encBid}/report" target="_blank">Morning Report</a>
+              <a class="btn btn-subtle btn-xs" href="/api/batch/${encBid}/zip" download>.ZIP</a>
             </div>
           </div>
-          <div class="ledger-sub">${b.created_at} · ${b.engine_mode} · ${b.completed_items}/${b.total_items} done · ${b.status.toUpperCase()}</div>
-        </div>`
-      )
+          <div class="ledger-sub">${escHtml(b.created_at)} · ${escHtml(b.engine_mode)} · ${escHtml(b.completed_items)}/${escHtml(b.total_items)} done · ${escHtml(String(b.status || "").toUpperCase())}</div>
+        </div>`;
+      })
       .join("");
     host.querySelectorAll("[data-view-batch]").forEach((btn) => {
       btn.onclick = async () => {
-        const res = await apiFetch(`/api/batch/${btn.dataset.viewBatch}`);
-        renderBatchState(res.batch);
-        if (res.batch.status === "running") startBatchPolling(res.batch.batch_id);
+        try {
+          const res = await apiFetch(`/api/batch/${encodeURIComponent(btn.dataset.viewBatch)}`);
+          renderBatchState(res.batch);
+          if (res.batch.status === "running") startBatchPolling(res.batch.batch_id);
+        } catch (err) {
+          if ($("batchFormMsg")) $("batchFormMsg").textContent = `Could not inspect batch: ${err.message}`;
+        }
       };
     });
   } catch (_) {}

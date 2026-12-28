@@ -5,7 +5,7 @@ Runs completely detached on the campus Linux server via:
     nohup /opt/synopsys/slitho/Y-2026.06/bin/slitho_python3 ~/autolitho/batches/<id>/batch_daemon.py \
           ~/autolitho/batches/<id>/batch_spec.json > ~/autolitho/batches/<id>/daemon.log 2>&1 < /dev/null &
 
-Hardened v6.4 Features:
+Hardened v6.5.0 Features:
 - Symmetric bidirectional contour EPE + area-coverage scoring (eliminates wire-vanishing reward hacking)
 - Per-mask Rayleigh Auto-Match Exposure (automatically selects 193i NA 1.35 Dipole-Y/Quasar, 193 Dry, 248 KrF, or 405 h-Line)
 - Plateau early-stopping (exits cleanly once converged instead of wasting hours on flatlines)
@@ -20,6 +20,7 @@ import json
 import math
 import os
 import random
+import re
 import subprocess
 import sys
 import time
@@ -681,23 +682,39 @@ def _score_contours_symmetric(layout: Dict[str, Any], contours: List[List[List[f
 _score_contours_approx = _score_contours_symmetric
 
 
-def _run_slitho_batch(layout: Dict[str, Any], optics: Dict[str, Any], candidates: List[Dict[str, Any]]) -> Dict[str, Any]:
+def _run_slitho_batch(
+    layout: Dict[str, Any],
+    optics: Dict[str, Any],
+    candidates: List[Dict[str, Any]],
+    omp_threads: int = 8,
+) -> Dict[str, Any]:
     payload = {
         "template_slo": optics.get("template_slo") or "",
-        "omp_threads": 8,
+        "omp_threads": max(1, min(int(omp_threads), 8)),
         "optics": optics,
         "candidates": candidates,
     }
-    proc = subprocess.run(
+    proc = subprocess.Popen(
         [SLITHO_PY, WORKER_PATH],
-        input=json.dumps(payload),
-        capture_output=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        timeout=300,
     )
-    out = proc.stdout or ""
+    try:
+        out, err = proc.communicate(input=json.dumps(payload), timeout=300)
+    except subprocess.TimeoutExpired:
+        # Send SIGTERM first so slitho_worker.py releases floating Synopsys licenses cleanly before SIGKILL
+        proc.terminate()
+        try:
+            proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+        raise RuntimeError("slitho_worker timed out after 300s (cleanly terminated to protect floating licenses)")
+    out = out or ""
     if BEGIN_TAG not in out or END_TAG not in out:
-        raise RuntimeError(f"slitho_worker failed (rc={proc.returncode}): {(proc.stderr or out)[-240:]}")
+        raise RuntimeError(f"slitho_worker failed (rc={proc.returncode}): {(err or out)[-240:]}")
     raw = out.split(BEGIN_TAG, 1)[1].split(END_TAG, 1)[0].strip()
     resp = json.loads(raw)
     if not resp.get("ok"):
@@ -733,6 +750,7 @@ def main() -> None:
     base_optics = spec.get("optics", {})
     auto_match = bool(spec.get("auto_exposure_per_mask", True))
     iterations = max(1, min(int(spec.get("iterations", 4)), 5000))
+    omp_threads = max(1, min(int(spec.get("omp_threads", 8)), 8))
     early_stop_patience = max(5, int(spec.get("early_stop_patience", 25)))
     yield_pause_sec = max(0.0, min(float(spec.get("yield_pause_sec", 0.8)), 5.0))
     max_sec = float(spec.get("max_hours", 8.0)) * 3600.0
@@ -742,7 +760,7 @@ def main() -> None:
         "batch_id": spec["batch_id"],
         "name": spec.get("name", spec["batch_id"]),
         "mode": "REMOTE_DETACHED_LINUX",
-        "daemon_version": "6.4-hardened",
+        "daemon_version": "6.5-hardened",
         "host": os.uname().nodename,
         "pid": os.getpid(),
         "status": "running",
@@ -852,7 +870,7 @@ def main() -> None:
                     {"id": f"w{wave}_c{ci}", "rects": _apply_simple_opc(lay, rc, mask_optics), "evaluate_corners": False}
                     for ci, rc in enumerate(cands_rec)
                 ]
-                resp = _run_slitho_batch(lay, mask_optics, cand_payload)
+                resp = _run_slitho_batch(lay, mask_optics, cand_payload, omp_threads=omp_threads)
                 evals_done += len(resp.get("results", []))
                 improved_this_wave = False
                 for ci, res in enumerate(resp["results"]):
@@ -890,27 +908,33 @@ def main() -> None:
                 if yield_pause_sec > 0 and wave + 1 < iterations:
                     time.sleep(yield_pause_sec)
 
-            # Final S-Litho verification + GDS export on the server (even if stopped/budgeted mid-mask, saves best found!)
-            gds_out = str(bdir / f"{lay['id']}_opt.gds")
-            _run_slitho_batch(
-                lay,
-                mask_optics,
-                [{"id": "final", "rects": _apply_simple_opc(lay, best_rec, mask_optics), "evaluate_corners": True, "export_gds_path": gds_out}],
-            )
-            evals_done += 1
-            gain = _safe_pct_reduction(base_score, best_score)
-            item.update({
-                "status": "done",
-                "base_epe_score": base_score,
-                "opt_epe_score": best_score,
-                "gain_pct": gain,
-                "best_recipe": best_rec,
-                "total_evals": evals_done,
-                "early_stopped": early_stopped,
-                "runtime_sec": round(time.time() - tm0, 2),
-                "gds_path": gds_out,
-                "error": "",
-            })
+            if evals_done == 0:
+                item["status"] = "stopped" if stopped_by_user else "pending"
+                item["runtime_sec"] = round(time.time() - tm0, 2)
+            else:
+                # Final S-Litho verification + GDS export on the server (even if stopped/budgeted mid-mask, saves best found!)
+                safe_lid = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(lay.get("id", f"mask_{idx}"))).strip("_")[:64] or f"mask_{idx}"
+                gds_out = str(bdir / f"{safe_lid}_opt.gds")
+                _run_slitho_batch(
+                    lay,
+                    mask_optics,
+                    [{"id": "final", "rects": _apply_simple_opc(lay, best_rec, mask_optics), "evaluate_corners": True, "export_gds_path": gds_out}],
+                    omp_threads=omp_threads,
+                )
+                evals_done += 1
+                gain = _safe_pct_reduction(base_score, best_score)
+                item.update({
+                    "status": "done",
+                    "base_epe_score": base_score,
+                    "opt_epe_score": best_score,
+                    "gain_pct": gain,
+                    "best_recipe": best_rec,
+                    "total_evals": evals_done,
+                    "early_stopped": early_stopped,
+                    "runtime_sec": round(time.time() - tm0, 2),
+                    "gds_path": gds_out,
+                    "error": "",
+                })
         except Exception as exc:
             item["status"] = "failed"
             item["error"] = str(exc)[:240]

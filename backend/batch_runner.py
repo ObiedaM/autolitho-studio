@@ -8,6 +8,7 @@ import io
 import json
 import threading
 import time
+import uuid
 import zipfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -27,14 +28,20 @@ class BatchManager:
         self._io_lock = threading.RLock()
         self._state_cache: Dict[str, Dict[str, Any]] = {}
         self._panel_cache: Dict[str, Dict[int, Dict[str, str]]] = {}
+        self._panels_dirty: set[str] = set()
         self._active_id: Optional[str] = None
         self._thread: Optional[threading.Thread] = None
         self._stop_evt = threading.Event()
         self._pause_evt = threading.Event()
 
     def _batch_dir(self, batch_id: str) -> Path:
-        safe = "".join(ch for ch in batch_id if ch.isalnum() or ch in ("_", "-"))
-        return self.batches_dir / safe
+        safe = "".join(ch for ch in (batch_id or "") if ch.isalnum() or ch in ("_", "-"))
+        if not safe:
+            raise ValueError("Invalid batch_id")
+        target = (self.batches_dir / safe).resolve()
+        if not target.is_relative_to(self.batches_dir.resolve()):
+            raise ValueError("Invalid batch_id path")
+        return target
 
     def _state_path(self, batch_id: str) -> Path:
         return self._batch_dir(batch_id) / "state.json"
@@ -91,15 +98,16 @@ class BatchManager:
             tot_sec = round(float(state.get("elapsed_sec", 0.0) or 0.0), 1)
         tot_evals = sum(int(it.get("total_evals", 0) or 0) for it in done_items)
 
-        # Persist / restore rendered visual panels on disk so reports retain images across restarts & server pulls
+        # Persist / restore rendered visual panels on disk only when new panels were added (avoids rewriting 10-30 MB per poll)
         panels_path = bdir / "panels.json"
         panels_map = self._panel_cache.get(bid, {})
-        if panels_map:
+        if panels_map and (bid in self._panels_dirty or not panels_path.exists()):
             try:
                 panels_path.write_text(json.dumps({str(k): v for k, v in panels_map.items()}), encoding="utf-8")
+                self._panels_dirty.discard(bid)
             except OSError:
                 pass
-        elif panels_path.exists():
+        elif not panels_map and panels_path.exists():
             try:
                 raw_p = json.loads(panels_path.read_text(encoding="utf-8"))
                 panels_map = {int(k): v for k, v in raw_p.items()}
@@ -137,8 +145,23 @@ class BatchManager:
                 disk_kb = round(sum(f.stat().st_size for f in bdir.iterdir() if f.is_file() and f.name != "panels.json") / 1024.0, 1)
             except OSError:
                 disk_kb = 0.0
-        hw_label = str(tel.get("hardware") or ("Dual Intel Xeon Gold 5218 (64T · 124 GiB RAM · --adapt-omp 8)" if is_server else "Local Workstation CPU"))
-        power_src = str(tel.get("power_source") or ("Measured Intel RAPL (/sys/class/powercap/intel-rapl): 136.7 W active CPU+DRAM, ~76.7 W incremental above ~60 W idle" if is_server else "Estimated laptop CPU load (~25 W active, ~17 W incremental)"))
+        hw_label = str(tel.get("hardware") or ("Remote Linux Synopsys S-Litho Server (--adapt-omp 8)" if is_server else "Local Workstation CPU"))
+        power_src = str(tel.get("power_source") or ("Estimated server power (~137 W active CPU+DRAM, ~77 W incremental)" if is_server else "Estimated laptop CPU load (~25 W active, ~17 W incremental)"))
+
+        def _safe_img_uri(uri: Any) -> str:
+            s = str(uri or "")
+            return html.escape(s, quote=True) if s.startswith("data:image/png;base64,") else ""
+
+        def _fmt_delta_pct(val: Any) -> str:
+            if val in (None, ""):
+                return "—"
+            try:
+                v = float(val)
+                if abs(v) < 0.05:
+                    return "0.0%"
+                return f"{'−' if v > 0 else '+'}{abs(v):.1f}%"
+            except (TypeError, ValueError):
+                return html.escape(str(val))
 
         # Build compact, print-safe horizontal Before vs After EPE SVG bar chart (CSS-styled fills so light/dark print stays razor sharp!)
         bar_rows = []
@@ -151,12 +174,13 @@ class BatchManager:
             b_w = max(3.0, (b_v / max_epe) * 480.0)
             o_w = max(3.0, (o_v / max_epe) * 480.0)
             lbl = html.escape(f"#{i + 1} {str(it.get('layout_name', ''))[:26]}")
+            epe_red_s = _fmt_delta_pct(it.get("epe_reduction_pct"))
             bar_rows.append(
                 f'<text x="0" y="{y + 13}" class="svg-lbl">{lbl}</text>'
                 f'<rect x="215" y="{y}" width="{b_w:.1f}" height="7.5" rx="1.5" class="svg-bar-base" />'
-                f'<text x="{221 + b_w:.1f}" y="{y + 7}" class="svg-val-base">{b_v} nm</text>'
+                f'<text x="{221 + b_w:.1f}" y="{y + 7}" class="svg-val-base">{b_v:.1f} nm</text>'
                 f'<rect x="215" y="{y + 9}" width="{o_w:.1f}" height="7.5" rx="1.5" class="svg-bar-opt" />'
-                f'<text x="{221 + o_w:.1f}" y="{y + 16}" class="svg-val-opt">{o_v} nm (−{it.get("epe_reduction_pct")}%)</text>'
+                f'<text x="{221 + o_w:.1f}" y="{y + 16}" class="svg-val-opt">{o_v:.1f} nm ({epe_red_s})</text>'
             )
         svg_h = max(48, 16 + len(bar_rows) * row_h)
         epe_chart_svg = (
@@ -168,20 +192,20 @@ class BatchManager:
         def _nv(val: Any, suffix: str = "") -> str:
             if val in (None, ""):
                 return "—"
-            return f"{val}{suffix}"
+            return html.escape(f"{val}{suffix}")
 
         # Summary Table
         rows_html = []
         for idx, it in enumerate(items, 1):
-            st = it.get("status", "pending")
+            st = str(it.get("status", "pending"))
             cls = "ok" if st == "done" else ("err" if st == "failed" else "pend")
-            gain_str = f"−{it.get('improvement_pct')}%" if it.get("improvement_pct") not in ("", None) else "—"
+            gain_str = _fmt_delta_pct(it.get("improvement_pct"))
             rows_html.append(
                 f"<tr>"
                 f"<td class='mono'>{idx}</td>"
                 f"<td><strong>{html.escape(str(it.get('layout_name', it.get('layout_id', ''))))}</strong></td>"
                 f"<td class='mono'>{html.escape(str(it.get('solver', '')))}</td>"
-                f"<td><span class='b {cls}'>{st.upper()}</span></td>"
+                f"<td><span class='b {cls}'>{html.escape(st.upper())}</span></td>"
                 f"<td class='mono'>{_nv(it.get('base_score'))} → <strong>{_nv(it.get('opt_score'))}</strong></td>"
                 f"<td class='mono gain-txt'>{gain_str}</td>"
                 f"<td class='mono'>{_nv(it.get('base_epe_nm'))} → <strong>{_nv(it.get('opt_epe_nm'), ' nm')}</strong></td>"
@@ -206,16 +230,16 @@ class BatchManager:
                     if rk == "smo_source":
                         continue
                     if isinstance(rv, (int, float)) and abs(rv) > 1e-6:
-                        rec_chips.append(f"<span class='chip mono'>{html.escape(rk)}: <b>{rv}</b></span>")
+                        rec_chips.append(f"<span class='chip mono'>{html.escape(str(rk))}: <b>{html.escape(str(rv))}</b></span>")
                     elif isinstance(rv, str):
-                        rec_chips.append(f"<span class='chip mono'>{html.escape(rk)}: <b>{html.escape(rv)}</b></span>")
+                        rec_chips.append(f"<span class='chip mono'>{html.escape(str(rk))}: <b>{html.escape(rv)}</b></span>")
             smo_banner = ""
             if isinstance(smo_src, dict):
                 smo_banner = (
                     f"<div class='smo-pill mono'>SMO Co-Optimized Illumination Source: "
                     f"<b>{html.escape(str(smo_src.get('source_type', '')).upper())}</b> · "
-                    f"σ_in={smo_src.get('sigma_inner')} / σ_out={smo_src.get('sigma_outer')} · "
-                    f"Pole Angle={smo_src.get('pole_angle_deg')}°</div>"
+                    f"σ_in={html.escape(str(smo_src.get('sigma_inner', '')))} / σ_out={html.escape(str(smo_src.get('sigma_outer', '')))} · "
+                    f"Pole Angle={html.escape(str(smo_src.get('pole_angle_deg', '')))}°</div>"
                 )
             hs_after = it.get("hotspots_after") or []
             hs_txt = (
@@ -228,14 +252,14 @@ class BatchManager:
                 preview_tag = " (Abbe–Hopkins preview of S-Litho winner)" if state.get("pulled_from_server") else ""
                 img_grid = f"""
                 <div class="grid4">
-                  <div class="fig"><img src="{p.get('base_wafer_png', '')}" /><span>Before · Uncorrected Wafer</span></div>
-                  <div class="fig"><img src="{p.get('opt_mask_png', '')}" /><span>Optimized Photomask (Amber=OPC)</span></div>
-                  <div class="fig"><img src="{p.get('opt_wafer_png', '')}" /><span>After · Optimized Wafer{preview_tag}</span></div>
-                  <div class="fig"><img src="{p.get('opt_error_png', '')}" /><span>After · Error &amp; PVBand</span></div>
+                  <div class="fig"><img src="{_safe_img_uri(p.get('base_wafer_png'))}" /><span>Before · Uncorrected Wafer</span></div>
+                  <div class="fig"><img src="{_safe_img_uri(p.get('opt_mask_png'))}" /><span>Optimized Photomask (Amber=OPC)</span></div>
+                  <div class="fig"><img src="{_safe_img_uri(p.get('opt_wafer_png'))}" /><span>After · Optimized Wafer{preview_tag}</span></div>
+                  <div class="fig"><img src="{_safe_img_uri(p.get('opt_error_png'))}" /><span>After · Error &amp; PVBand</span></div>
                 </div>"""
             evals_str = f"{int(it['total_evals']):,} evals" if it.get("total_evals") not in (None, "", 0) else "—"
-            rects_str = f"{it['mrc_shots']} mask rects" if it.get("mrc_shots") not in (None, "") else "— rects"
-            max_epe_str = f" (max {it['opt_epe_max_nm']} nm)" if it.get("opt_epe_max_nm") not in (None, "") else ""
+            rects_str = f"{html.escape(str(it['mrc_shots']))} mask rects" if it.get("mrc_shots") not in (None, "") else "— rects"
+            max_epe_str = f" (max {html.escape(str(it['opt_epe_max_nm']))} nm)" if it.get("opt_epe_max_nm") not in (None, "") else ""
             detail_cards.append(f"""
             <section class="card mask-card">
               <div class="mc-head">
@@ -244,7 +268,7 @@ class BatchManager:
                   <div class="mono sub">Solver: {html.escape(str(it.get('solver', '')))} · {evals_str} · {_nv(it.get('runtime_sec'), 's')} · {rects_str}</div>
                 </div>
                 <div class="mono" style="text-align:right;">
-                  <div class="gain-txt" style="font-weight:700;">Score {_nv(it.get('base_score'))} → {_nv(it.get('opt_score'))} (−{_nv(it.get('improvement_pct'), '%')})</div>
+                  <div class="gain-txt" style="font-weight:700;">Score {_nv(it.get('base_score'))} → {_nv(it.get('opt_score'))} ({_fmt_delta_pct(it.get('improvement_pct'))})</div>
                   <div class="sub">EPE {_nv(it.get('base_epe_nm'))} → {_nv(it.get('opt_epe_nm'), ' nm')}{max_epe_str} · L2 {_nv(it.get('base_l2_pct'), '%')} → {_nv(it.get('opt_l2_pct'), '%')} · PVB {_nv(it.get('opt_pvb_pct'), '%')}</div>
                 </div>
               </div>
@@ -339,7 +363,7 @@ class BatchManager:
 </head><body>
 <header>
   <div>
-    <div class="mono" style="color:var(--a);font-size:10.5px;">AUTOLITHO STUDIO v6.4 · DETAILED OVERNIGHT ENGINEERING REPORT</div>
+    <div class="mono" style="color:var(--a);font-size:10.5px;">AUTOLITHO STUDIO v6.5.0 · DETAILED OVERNIGHT ENGINEERING REPORT</div>
     <h1 style="margin-top:3px;font-size:21px;">{html.escape(state.get('name', bid))}</h1>
     <div class="mono sub">Engine: {html.escape(str(state.get('engine_mode')))} · Exposure: {html.escape(str(state.get('exposure_label', 'Default')))} · Started: {html.escape(str(state.get('created_at', '')))} · Status: {html.escape(str(state.get('status'))).upper()}</div>
   </div>
@@ -460,7 +484,7 @@ class BatchManager:
             if self._thread is not None and self._thread.is_alive():
                 raise RuntimeError("An overnight batch is already running. Pause or Stop it before starting a new batch.")
 
-            batch_id = f"batch_{int(time.time())}"
+            batch_id = f"batch_{int(time.time())}_{uuid.uuid4().hex[:6]}"
             items: List[Dict[str, Any]] = []
             for lid in layout_ids:
                 for slv in solvers:
@@ -574,8 +598,13 @@ class BatchManager:
                 if self._stop_evt.is_set():
                     state["status"] = "stopped"
                     break
-                while self._pause_evt.is_set() and not self._stop_evt.is_set():
-                    time.sleep(0.5)
+                if self._pause_evt.is_set():
+                    state["status"] = "paused"
+                    self._save_state(state)
+                    while self._pause_evt.is_set() and not self._stop_evt.is_set():
+                        time.sleep(0.5)
+                    if not self._stop_evt.is_set():
+                        state["status"] = "running"
                 if self._stop_evt.is_set():
                     state["status"] = "stopped"
                     break
@@ -615,6 +644,7 @@ class BatchManager:
                             "opt_wafer_png": op.get("wafer_png", ""),
                             "opt_error_png": op.get("error_png", ""),
                         }
+                        self._panels_dirty.add(batch_id)
                         item.update({
                             "status": "done",
                             "base_score": round(float(bm["composite_score"]), 2),
@@ -658,10 +688,16 @@ class BatchManager:
                     item["status"] = "failed"
                     item["error"] = last_err[:240]
 
+                if self._stop_evt.is_set():
+                    state["status"] = "stopping"
+                elif self._pause_evt.is_set():
+                    state["status"] = "paused"
                 state["elapsed_sec"] = round(base_elapsed + (time.time() - t_wall0), 1)
                 self._save_state(state)
 
-            if state["status"] == "running":
+            if self._stop_evt.is_set():
+                state["status"] = "stopped"
+            elif state["status"] == "running":
                 state["status"] = "completed"
             state["elapsed_sec"] = round(base_elapsed + (time.time() - t_wall0), 1)
             self._save_state(state)
@@ -674,6 +710,7 @@ class BatchManager:
     def build_zip_bytes(self, batch_id: str, exports_dir: Path) -> bytes:
         st = self.get_batch(batch_id)
         bdir = self._batch_dir(batch_id)
+        exp_root = exports_dir.resolve()
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for fname in ("summary.csv", "morning_report.html", "state.json"):
@@ -681,11 +718,12 @@ class BatchManager:
                 if fp.exists():
                     zf.write(fp, arcname=fname)
             for it in st.get("items", []):
-                rid = it.get("run_id")
-                if not rid:
+                rid = str(it.get("run_id") or "")
+                safe_rid = "".join(ch for ch in rid if ch.isalnum() or ch in ("_", "-"))
+                if not safe_rid or safe_rid != rid:
                     continue
                 for suffix in (".gds", "_report.html", "_verify_slitho.py"):
-                    ep = exports_dir / f"{rid}{suffix}"
-                    if ep.exists():
-                        zf.write(ep, arcname=f"masks/{rid}{suffix}")
+                    ep = (exports_dir / f"{safe_rid}{suffix}").resolve()
+                    if ep.is_relative_to(exp_root) and ep.is_file():
+                        zf.write(ep, arcname=f"masks/{safe_rid}{suffix}")
         return buf.getvalue()

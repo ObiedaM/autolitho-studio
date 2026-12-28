@@ -68,6 +68,8 @@ def main() -> None:
         "multipart",
         "--hidden-import",
         "webview",
+        "--hidden-import",
+        "httpx",
         str(ROOT / "desktop_app.py"),
     ]
     print("Building standalone AutoLithoStudio.exe on local SSD...")

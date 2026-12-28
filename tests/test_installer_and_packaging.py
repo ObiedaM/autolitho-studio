@@ -102,8 +102,154 @@ def test_windowed_none_stdout_uvicorn_config() -> None:
     print("[PASS] 3. Windowed (sys.stdout=None) uvicorn config loads with zero isatty() crash")
 
 
+def test_dpi_proof_maximize_persistence() -> None:
+    """Verify Windows DPI-proof IsZoomed(hwnd) maximize persistence and ShowWindow(SW_MAXIMIZE) on launch."""
+    import ctypes
+    import json
+    from unittest.mock import patch
+    import desktop_app
+
+    class _FakeHandle:
+        def ToInt64(self) -> int:
+            return 0x123456
+
+    class _FakeNative:
+        Handle = _FakeHandle()
+
+    class _FakeWin:
+        title = "AutoLitho Studio"
+        native = _FakeNative()
+        # 150% DPI logical size on 1920x1080 monitor (logical 1280x680 vs physical 1920x1020)
+        x = -8
+        y = -8
+        width = 1280
+        height = 680
+        maximized = False
+
+        def __init__(self) -> None:
+            self.maximize_called = False
+
+        def maximize(self) -> None:
+            self.maximize_called = True
+
+    with tempfile.TemporaryDirectory() as td:
+        orig_state_file = desktop_app.WINDOW_STATE_FILE
+        orig_normal = desktop_app._LAST_NORMAL_BOUNDS
+        try:
+            desktop_app.WINDOW_STATE_FILE = Path(td) / "window_state.json"
+            desktop_app._LAST_NORMAL_BOUNDS = None
+            # Pre-seed normal restored bounds
+            desktop_app.WINDOW_STATE_FILE.write_text(
+                json.dumps({"x": 120, "y": 80, "width": 1100, "height": 700, "maximized": False}),
+                encoding="utf-8",
+            )
+            fake = _FakeWin()
+            if os.name == "nt":
+                with (
+                    patch.object(desktop_app, "_get_windows_work_area", return_value=(0, 0, 1920, 1020)),
+                    patch.object(ctypes.windll.user32, "IsZoomed", return_value=1),
+                    patch.object(ctypes.windll.user32, "IsIconic", return_value=0),
+                ):
+                    desktop_app._save_window_geometry(fake)
+                saved = json.loads(desktop_app.WINDOW_STATE_FILE.read_text(encoding="utf-8"))
+                assert saved["maximized"] is True, f"DPI-scaled maximized window saved maximized=False: {saved}"
+                assert saved["width"] == 1100 and saved["height"] == 700, f"Restored bounds clobbered: {saved}"
+                assert saved["x"] == 120 and saved["y"] == 80, f"Restored position clobbered: {saved}"
+
+                # Minimized (IsIconic=1) MUST NOT overwrite saved state!
+                fake.width, fake.height = 160, 28
+                with (
+                    patch.object(ctypes.windll.user32, "IsIconic", return_value=1),
+                    patch.object(ctypes.windll.user32, "IsZoomed", return_value=0),
+                ):
+                    desktop_app._save_window_geometry(fake)
+                saved2 = json.loads(desktop_app.WINDOW_STATE_FILE.read_text(encoding="utf-8"))
+                assert saved2["maximized"] is True and saved2["width"] == 1100
+
+                # _ensure_maximized_on_shown must call ShowWindow(hwnd, SW_MAXIMIZE=3) if not zoomed yet
+                show_calls: list[tuple[int, int]] = []
+                def _fake_show(hwnd_arg, cmd_arg):
+                    show_calls.append((int(getattr(hwnd_arg, "value", hwnd_arg)), int(cmd_arg)))
+                    return 1
+                with (
+                    patch.object(ctypes.windll.user32, "IsZoomed", side_effect=[0, 1]),
+                    patch.object(ctypes.windll.user32, "ShowWindow", side_effect=_fake_show),
+                ):
+                    desktop_app._ensure_maximized_on_shown(fake)
+                assert show_calls and show_calls[0][1] == desktop_app.SW_MAXIMIZE
+        finally:
+            desktop_app.WINDOW_STATE_FILE = orig_state_file
+            desktop_app._LAST_NORMAL_BOUNDS = orig_normal
+    print("[PASS] 4. DPI-proof IsZoomed(hwnd) maximize persistence & ShowWindow(SW_MAXIMIZE) verified")
+
+
+def test_instant_startup_and_frontend_hardening() -> None:
+    """Verify zero broken-image icons on cold start, parallel non-blocking preview, escHtml XSS guard & v6.5.0 UI."""
+    html_src = (REPO / "frontend" / "index.html").read_text(encoding="utf-8")
+    js_src = (REPO / "frontend" / "app.js").read_text(encoding="utf-8")
+
+    assert '<span class="wm-ver">6.5.0</span>' in html_src, "Stale version badge in frontend/index.html"
+    for img_id in ("imgTarget", "imgMask", "imgWafer", "imgError"):
+        m = re.search(rf'<img[^>]*id="{img_id}"[^>]*>', html_src)
+        assert m is not None, f"Missing #{img_id} in frontend/index.html"
+        tag = m.group(0)
+        assert 'src="data:image/' in tag, f"#{img_id} missing data-URI placeholder (causes broken-image icon!): {tag}"
+        assert 'src=""' not in tag
+
+    assert "const escHtml =" in js_src, "Missing escHtml XSS sanitizer in frontend/app.js"
+    assert 'const PREFS_KEY = "autolitho_prefs_v65";' in js_src
+    # Verify init() starts runManualSim in parallel BEFORE awaiting probeServer
+    init_block = js_src.split("async function init()", 1)[1].split("init();", 1)[0]
+    sim_pos = init_block.find("runManualSim({}, true, true)")
+    probe_pos = init_block.find("probeServer()")
+    assert sim_pos != -1 and probe_pos != -1 and sim_pos < probe_pos, "init() must kick off instant local preview before probeServer()"
+    assert "await probeServer()" not in init_block, "init() must NOT block on await probeServer()"
+    print("[PASS] 5. Instant startup (zero broken-image icons, parallel preview) & frontend v6.5.0 checks passed")
+
+
+def test_installer_safe_target_and_version() -> None:
+    """Verify installer v6.5.0 parity, env-var shortcut escaping, and protection against wiping unrelated folders."""
+    src = (REPO / "scripts" / "build_installer.py").read_text(encoding="utf-8")
+    assert 'VERSION = "6.5.0"' in src
+    assert 'APP_VERSION = "6.5.0"' in src
+    assert "$env:AL_LNK_PATH" in src, "_create_shortcut must use env vars instead of inline PS quoting"
+
+    tree = ast.parse(src)
+    wizard_code = None
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for tgt in node.targets:
+                if isinstance(tgt, ast.Name) and tgt.id == "INSTALLER_GUI_CODE":
+                    wizard_code = ast.literal_eval(node.value)
+    assert wizard_code
+    ns: dict = {"__name__": "setup_safe_test"}
+    exec(compile(wizard_code, "setup_safe_test.py", "exec"), ns)
+    safe_fn = ns["_safe_install_target"]
+
+    # Non-empty unrelated folder must NOT be wiped directly — must redirect to <dir>/AutoLithoStudio
+    with tempfile.TemporaryDirectory() as td:
+        unrelated = Path(td) / "MyDocs"
+        unrelated.mkdir()
+        (unrelated / "important.txt").write_text("keep me", encoding="utf-8")
+        chosen = safe_fn(unrelated)
+        assert chosen == (unrelated / "AutoLithoStudio").resolve(), f"Expected safe subdir redirect, got {chosen}"
+
+        # Existing AutoLithoStudio folder with AutoLithoStudio.exe updates in-place
+        existing_app = Path(td) / "AutoLithoStudio"
+        existing_app.mkdir()
+        (existing_app / "AutoLithoStudio.exe").write_bytes(b"MZ")
+        assert safe_fn(existing_app) == existing_app.resolve()
+
+    # Protected Home / Documents redirects safely
+    assert safe_fn(Path.home()) == (Path.home() / "AutoLithoStudio").resolve()
+    print("[PASS] 6. Installer v6.5.0 version, env-var PowerShell safety & safe-install-dir guard verified")
+
+
 if __name__ == "__main__":
     test_setup_wizard_gui_instantiation()
     test_zone_identifier_unblocking_and_fallback()
     test_windowed_none_stdout_uvicorn_config()
+    test_dpi_proof_maximize_persistence()
+    test_instant_startup_and_frontend_hardening()
+    test_installer_safe_target_and_version()
     print("\nALL PACKAGING & WINDOWS DISTRIBUTION TESTS PASSED!")

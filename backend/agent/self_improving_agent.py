@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from dataclasses import dataclass, asdict
 from pathlib import Path
@@ -59,6 +60,7 @@ class PlaybookStore:
 
     def __init__(self, path: str | Path):
         self.path = Path(path)
+        self._lock = threading.RLock()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if not self.path.exists():
             self.save(self._empty_state())
@@ -75,27 +77,38 @@ class PlaybookStore:
         }
 
     def load(self) -> Dict[str, Any]:
-        try:
-            return json.loads(self.path.read_text(encoding="utf-8"))
-        except Exception:
+        with self._lock:
+            try:
+                return json.loads(self.path.read_text(encoding="utf-8"))
+            except Exception:
+                state = self._empty_state()
+                self.save(state)
+                return state
+
+    def save(self, state: Dict[str, Any]) -> None:
+        with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            payload = json.dumps(state, indent=2)
+            tmp = self.path.with_suffix(".json.tmp")
+            try:
+                tmp.write_text(payload, encoding="utf-8")
+                tmp.replace(self.path)
+            except OSError:
+                self.path.write_text(payload, encoding="utf-8")
+
+    def reset(self) -> Dict[str, Any]:
+        with self._lock:
             state = self._empty_state()
             self.save(state)
             return state
 
-    def save(self, state: Dict[str, Any]) -> None:
-        self.path.write_text(json.dumps(state, indent=2), encoding="utf-8")
-
-    def reset(self) -> Dict[str, Any]:
-        state = self._empty_state()
-        self.save(state)
-        return state
-
     def get_layout_prior(self, layout_id: str) -> Optional[OPCRecipe]:
-        state = self.load()
-        entry = state.get("recipes_by_layout", {}).get(layout_id)
-        if not entry or "recipe" not in entry:
-            return None
-        return OPCRecipe.from_dict(entry["recipe"])
+        with self._lock:
+            state = self.load()
+            entry = state.get("recipes_by_layout", {}).get(layout_id)
+            if not entry or "recipe" not in entry:
+                return None
+            return OPCRecipe.from_dict(entry["recipe"])
 
     def record_layout_champion(
         self,
@@ -108,25 +121,26 @@ class PlaybookStore:
         engine_name: str,
         evals_added: int = 0,
     ) -> bool:
-        state = self.load()
-        state["total_simulations"] = int(state.get("total_simulations", 0)) + int(evals_added)
-        existing = state.get("recipes_by_layout", {}).get(layout_id)
-        promoted = False
-        if (existing is None) or (score < float(existing.get("score", 1e9)) - 1e-3):
-            # Only archive parametric OPC recipes (that have standard OPC keys)
-            if "edge_bias_nm" in recipe:
-                state.setdefault("recipes_by_layout", {})[layout_id] = {
-                    "recipe": recipe,
-                    "score": round(score, 3),
-                    "epe_mean_nm": round(epe_mean_nm, 2),
-                    "l2_pct": round(l2_pct, 3),
-                    "pvband_pct": round(pvband_pct, 3),
-                    "engine": engine_name,
-                    "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-                }
-                promoted = True
-        self.save(state)
-        return promoted
+        with self._lock:
+            state = self.load()
+            state["total_simulations"] = int(state.get("total_simulations", 0)) + int(evals_added)
+            existing = state.get("recipes_by_layout", {}).get(layout_id)
+            promoted = False
+            if (existing is None) or (score < float(existing.get("score", 1e9)) - 1e-3):
+                # Only archive parametric OPC recipes (that have standard OPC keys)
+                if "edge_bias_nm" in recipe:
+                    state.setdefault("recipes_by_layout", {})[layout_id] = {
+                        "recipe": recipe,
+                        "score": round(score, 3),
+                        "epe_mean_nm": round(epe_mean_nm, 2),
+                        "l2_pct": round(l2_pct, 3),
+                        "pvband_pct": round(pvband_pct, 3),
+                        "engine": engine_name,
+                        "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    }
+                    promoted = True
+            self.save(state)
+            return promoted
 
 
 _RUNTIME_GEMINI_KEY: str = ""
@@ -166,9 +180,10 @@ def _try_gemini_recipe_proposal(
             "Return ONLY valid JSON with keys: 'reasoning' (1 concise sentence) and 'recipe' "
             "(object with updated numeric values for the OPC parameters to reduce composite_score, EPE, and PVBand)."
         )
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+        url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
         resp = httpx.post(
             url,
+            headers={"x-goog-api-key": api_key},
             json={
                 "contents": [{"parts": [{"text": prompt}]}],
                 "generationConfig": {"responseMimeType": "application/json", "temperature": 0.3},
@@ -292,11 +307,12 @@ class SelfImprovingLithoAgent:
         use_llm: bool = True,
         on_progress: Optional[Callable[[OptimizationStep], None]] = None,
         cancel_event: Optional[Any] = None,
+        policy_override: Optional[Dict[str, Any]] = None,
     ) -> OptimizationResult:
         """Full closed-loop Agentic OPC optimization (Diagnose -> Plan -> Simulate -> Keep/Revert -> Learn)."""
         t0 = time.time()
         state = self.playbook.load()
-        policy = state.get("active_policy", dict(DEFAULT_POLICY))
+        policy = dict(policy_override) if policy_override is not None else state.get("active_policy", dict(DEFAULT_POLICY))
 
         # Evaluate raw baseline + playbook prior (if any) in ONE batch!
         prior = self.playbook.get_layout_prior(layout.id) if use_playbook else None
@@ -461,6 +477,7 @@ class SelfImprovingLithoAgent:
         layout_ids: Optional[List[str]] = None,
         num_generations: int = 4,
         iters_per_layout: int = 3,
+        layout_resolver: Optional[Callable[[str], LayoutSpec]] = None,
     ) -> Dict[str, Any]:
         """True Recursive Self-Improvement Loop across a multi-layout benchmark suite.
 
@@ -471,30 +488,27 @@ class SelfImprovingLithoAgent:
         """
         t0 = time.time()
         ids = layout_ids or ["isolated_bar", "h_bar_pullback", "l_bend_elbow", "contact_array_2x2"]
-        layouts = [get_layout(lid) for lid in ids]
+        resolver = layout_resolver or get_layout
+        layouts = [resolver(lid) for lid in ids]
         state = self.playbook.load()
         champion_policy = dict(state.get("active_policy", DEFAULT_POLICY))
         rng = np.random.default_rng(int(time.time()) % 100000)
 
         def _evaluate_policy(pol: Dict[str, Any], use_priors: bool) -> Dict[str, Any]:
-            # Temporarily stage policy in playbook memory for evaluation
             per_layout: Dict[str, Any] = {}
             scores, epes, l2s, pvbs, base_scores = [], [], [], [], []
             passed = 0
             eval_count = 0
 
             for lay in layouts:
-                # Run compact agentic optimization under candidate policy
-                saved_pol = state["active_policy"]
-                state["active_policy"] = pol
-                self.playbook.save(state)
+                # Pass candidate policy in-memory without mutating playbook.json mid-evaluation
                 res = self.run_agentic_loop(
                     lay, engine,
                     iterations=iters_per_layout,
                     use_playbook=use_priors,
                     use_llm=False,
+                    policy_override=pol,
                 )
-                state["active_policy"] = saved_pol
                 eval_count += res.total_evals
 
                 bm = res.best.metrics
@@ -545,7 +559,10 @@ class SelfImprovingLithoAgent:
             **eval0,
         }
         gen_log.append(gen0_entry)
-        state.setdefault("generations", []).append(gen0_entry)
+        with self.playbook._lock:
+            fresh = self.playbook.load()
+            fresh.setdefault("generations", []).append(gen0_entry)
+            self.playbook.save(fresh)
 
         # Generations 1..N: Diagnose suite-wide weaknesses -> mutate policy -> keep/revert
         for g in range(1, num_generations + 1):
@@ -588,8 +605,6 @@ class SelfImprovingLithoAgent:
                 best_avg_score = ev["avg_score"]
                 champion_policy = cand_policy
                 eval0 = ev
-                state["champion_generation"] = cand_policy["generation"]
-                state["active_policy"] = dict(champion_policy)
 
             entry = {
                 "generation": cand_policy["generation"],
@@ -601,26 +616,36 @@ class SelfImprovingLithoAgent:
                 **ev,
             }
             gen_log.append(entry)
-            state.setdefault("generations", []).append(entry)
-            self.playbook.save(state)
+            with self.playbook._lock:
+                fresh = self.playbook.load()
+                if promoted:
+                    fresh["champion_generation"] = cand_policy["generation"]
+                    fresh["active_policy"] = dict(champion_policy)
+                fresh.setdefault("generations", []).append(entry)
+                self.playbook.save(fresh)
 
+        final_state = self.playbook.load()
         return {
             "ok": True,
             "engine": engine.name,
             "layouts": ids,
             "total_sec": round(time.time() - t0, 2),
-            "champion_generation": state["champion_generation"],
-            "active_policy": state["active_policy"],
+            "champion_generation": final_state["champion_generation"],
+            "active_policy": final_state["active_policy"],
             "generations_run": gen_log,
-            "all_generations": state.get("generations", [])[-20:],
+            "all_generations": final_state.get("generations", [])[-20:],
         }
 
 
-def generate_slitho_script(layout: LayoutSpec, rects: List[Dict[str, Any]]) -> str:
+def generate_slitho_script(layout: LayoutSpec, rects: List[Dict[str, Any]], gui: bool = False) -> str:
     """Export a clean, standalone, reproducible Synopsys S-Litho Y-2026.06 Python script."""
+    safe_name = str(layout.name or "Mask").replace('"""', "'''").replace("\r", " ").replace("\n", " ")
+    safe_na = float(layout.na)
+    safe_dose = float(layout.dose_nominal)
+    start_args = "['slitho', '--adapt-omp', '8']" if gui else "['slitho', '--no-gui', '--adapt-omp', '8']"
     lines = [
         "#!/usr/bin/env python3",
-        f'"""AutoLitho Generated Synopsys S-Litho Verification Script — {layout.name}"""',
+        f'"""AutoLitho Generated Synopsys S-Litho Verification Script — {safe_name}"""',
         "# Run on your Synopsys S-Litho Linux server with:",
         "#   /opt/synopsys/slitho/Y-2026.06/bin/slitho_python3 verify_mask.py",
         "",
@@ -630,7 +655,7 @@ def generate_slitho_script(layout: LayoutSpec, rects: List[Dict[str, Any]]) -> s
         "",
         "def main():",
         "    sl = SLitho()",
-        "    ch = sl.appStart(['slitho', '--no-gui', '--adapt-omp', '8'])",
+        f"    ch = sl.appStart({start_args})",
         "    try:",
         "        sl.fileLoad(ch, TEMPLATE)",
         "        sl.setValue(ch, '/Process/Exposure/Mask/Overlap Correction', 'Brightest')",
@@ -638,8 +663,8 @@ def generate_slitho_script(layout: LayoutSpec, rects: List[Dict[str, Any]]) -> s
         "        sl.setValueFloat(ch, '/Process/Exposure/Mask/Layer Properties/Layers/{0:0}/Transmission', 0.0)",
         "        sl.setValue(ch, '/Process/Exposure/Mask/Layout/Layers/{1:0}/Enabled', 'true')",
         "        sl.setValueFloat(ch, '/Process/Exposure/Mask/Layer Properties/Layers/{1:0}/Transmission', 1.0)",
-        f"        sl.setValueFloat(ch, '/Process/Exposure/Projection/NA', {layout.na})",
-        f"        sl.setValueFloat(ch, '/Process/Exposure/Dose', {layout.dose_nominal})",
+        f"        sl.setValueFloat(ch, '/Process/Exposure/Projection/NA', {safe_na:.4f})",
+        f"        sl.setValueFloat(ch, '/Process/Exposure/Dose', {safe_dose:.4f})",
         "        sl.setValueFloat(ch, '/Process/Exposure/Defocus', 0.0)",
         "        sl.setValueFloat(ch, '/Resolution/X', 40.0)",
         "        sl.setValueFloat(ch, '/Resolution/Y', 40.0)",
@@ -658,6 +683,7 @@ def generate_slitho_script(layout: LayoutSpec, rects: List[Dict[str, Any]]) -> s
         "        sl.singleRun(ch)",
         "        sl.fileSaveLayout(ch, 'autolitho_optimized_mask.gds', 'Exposure/Mask', 'GDS')",
         "        print('S-Litho verification complete. Saved autolitho_optimized_mask.gds')",
+        *(["        input('Synopsys S-Litho GUI is open! Press Enter here when finished to release license...')"] if gui else []),
         "    finally:",
         "        sl.appTerminateAll()",
         "",

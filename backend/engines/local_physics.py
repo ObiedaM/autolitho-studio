@@ -11,6 +11,7 @@ fast analytical-gradient continuous Inverse Lithography (ILT) on CPU!
 from __future__ import annotations
 
 import math
+import threading
 import time
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
@@ -43,6 +44,7 @@ class LocalOpticalEngine:
         self.sigma = sigma
         self.resist_steepness = resist_steepness
         self._kernel_cache: Dict[Tuple, Tuple[np.ndarray, np.ndarray]] = {}
+        self._cache_lock = threading.Lock()
 
     def _sample_illumination_source(
         self,
@@ -146,8 +148,10 @@ class LocalOpticalEngine:
             (polarization or "unpolarized").lower(),
             round(immersion_index, 2),
         )
-        if key in self._kernel_cache:
-            return self._kernel_cache[key]
+        with self._cache_lock:
+            cached = self._kernel_cache.get(key)
+        if cached is not None:
+            return cached
 
         n = self.grid_size
         dx = window_nm / n
@@ -192,9 +196,10 @@ class LocalOpticalEngine:
 
         p_arr = np.stack(pupils, axis=0)
         w_arr = np.array(weights, dtype=np.float32)
-        if len(self._kernel_cache) > 48:
-            self._kernel_cache.clear()
-        self._kernel_cache[key] = (p_arr, w_arr)
+        with self._cache_lock:
+            if len(self._kernel_cache) > 48:
+                self._kernel_cache.clear()
+            self._kernel_cache[key] = (p_arr, w_arr)
         return p_arr, w_arr
 
     def simulate_aerial_from_mask(

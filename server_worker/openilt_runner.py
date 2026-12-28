@@ -34,8 +34,8 @@ def main() -> None:
     t0 = time.time()
     payload = json.loads(sys.stdin.read())
     target_128 = np.array(payload["target_grid"], dtype=np.float32)
-    iterations = int(payload.get("iterations", 15))
-    step_size = float(payload.get("step_size", 0.5))
+    iterations = max(1, min(int(payload.get("iterations", 15)), 500))
+    step_size = max(1e-4, min(float(payload.get("step_size", 0.5)), 5.0))
     out_size = int(target_128.shape[0])
 
     # Import REAL OpenOPC/OpenILT forward lithography simulator (Hopkins optical kernels!)
@@ -141,4 +141,11 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as exc:
+        sys.stdout.write("\n__OPENILT_JSON_BEGIN__\n")
+        sys.stdout.write(json.dumps({"ok": False, "error": str(exc)}))
+        sys.stdout.write("\n__OPENILT_JSON_END__\n")
+        sys.stdout.flush()
+        sys.exit(1)

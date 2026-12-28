@@ -1,4 +1,4 @@
-/* AutoLitho Studio v2 — Cleanroom Obsidian & Safelight Amber Design System
+/* AutoLitho Studio v6.5.0 — Cleanroom Obsidian & Safelight Amber Design System
  * Principles: Deep carbon #09090B canvas, #121215 elevated surfaces, 1px hairline borders,
  * single intentional brand accent (#E5A00D cleanroom amber), tabular-nums everywhere, zero AI purple slop.
  */
@@ -500,14 +500,16 @@ input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer;
   image-rendering: pixelated;
 }
 
-/* Crisp skeleton shimmer during active simulation (no spinning circles) */
-.four-viewport.loading .vp-frame::after {
+/* Crisp skeleton shimmer during active simulation or cold startup (zero broken-image flash) */
+.four-viewport.loading .vp-frame::after,
+.vp-frame.vp-pending::after {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(100deg, rgba(18,18,21,0.75) 30%, rgba(255,255,255,0.06) 50%, rgba(18,18,21,0.75) 70%);
+  background: linear-gradient(100deg, rgba(18,18,21,0.75) 30%, rgba(255,255,255,0.055) 50%, rgba(18,18,21,0.75) 70%);
   background-size: 220% 100%;
   animation: shimmer 1.2s linear infinite;
+  pointer-events: none;
 }
 @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 
@@ -769,7 +771,7 @@ body.terminal-open .main-area {
   50% { opacity: 0.65; }
 }
 
-/* ---------------- v6.3 RESEARCH CONTROLS: CHIPS, DOCKED OPC, HIGHLIGHTS & TOAST ---------------- */
+/* ---------------- RESEARCH CONTROLS: CHIPS, DOCKED OPC, HIGHLIGHTS & TOAST ---------------- */
 .iter-chips {
   display: flex;
   flex-wrap: wrap;
@@ -997,9 +999,8 @@ body.simple-mode .layout-list {
 .simple-footer strong { color: var(--text); }
 .simple-footer code { font-family: var(--mono); color: var(--accent); }
 
-/* ---------------- v5: VIEWPORT RULER, DIMENSIONS TABLE, EXPOSURE PUPIL, OVERNIGHT BATCH & MODAL ---------------- */
-body.simple-mode #exposureCard.simple-pinned,
-body.simple-mode #manualOpcCard.simple-pinned {
+/* ---------------- VIEWPORT RULER, DIMENSIONS TABLE, EXPOSURE PUPIL, OVERNIGHT BATCH & MODAL ---------------- */
+body.simple-mode #exposureCard.simple-pinned {
   display: block !important;
 }
 .opc-slider-list {

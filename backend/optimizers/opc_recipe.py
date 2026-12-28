@@ -54,7 +54,10 @@ class OPCRecipe:
         kwargs: Dict[str, float] = {}
         for i, name in enumerate(PARAM_NAMES):
             lo, hi = PARAM_BOUNDS[name]
-            val = float(np.clip(vec[i], lo, hi))
+            raw_v = float(vec[i])
+            if not math.isfinite(raw_v):
+                raw_v = 0.0
+            val = float(np.clip(raw_v, lo, hi))
             # Snap tiny sub-MRC features cleanly to 0 (prevents unprintable slivers while supporting 193i & 405nm scales)
             if name in ("serif_size_nm", "mousebite_size_nm", "sraf_width_nm") and val < 12.0:
                 val = 0.0
@@ -65,7 +68,14 @@ class OPCRecipe:
 
     @classmethod
     def from_dict(cls, d: Dict[str, float]) -> "OPCRecipe":
-        vec = np.array([float(d.get(k, 0.0)) for k in PARAM_NAMES], dtype=np.float64)
+        vals: List[float] = []
+        for k in PARAM_NAMES:
+            try:
+                fv = float(d.get(k, 0.0))
+            except (TypeError, ValueError):
+                fv = 0.0
+            vals.append(fv if math.isfinite(fv) else 0.0)
+        vec = np.array(vals, dtype=np.float64)
         return cls.from_vector(vec)
 
 

@@ -7,7 +7,8 @@
   <link rel="icon" href="/static/autolitho.ico" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,400&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,400&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
+  <noscript><link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,400&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" /></noscript>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body class="simple-mode">
@@ -20,12 +21,12 @@
           <path d="M9 3v18M15 3v18M3 9h18M3 15h18"></path>
         </svg>
         <span class="wm-title">AutoLitho Studio</span>
-        <span class="wm-ver">6.4.0</span>
+        <span class="wm-ver">6.5.0</span>
       </div>
       <div class="v-sep"></div>
       <div class="seg-group" role="group" aria-label="Workspace Complexity">
         <button id="btnModeSimple" class="seg-item active" data-ui="simple" title="Clean 3-step mask automation view">Simple</button>
-        <button id="btnModeAdvanced" class="seg-item" data-ui="advanced" title="Unlock all 7 tabs: Quick Compare, Data Canvas, Server, Evolve, Projects &amp; Lab">Advanced</button>
+        <button id="btnModeAdvanced" class="seg-item" data-ui="advanced" title="Unlock all 4 workstation tabs: Work, Overnight, Bench &amp; Server">Advanced</button>
       </div>
       <div class="v-sep"></div>
       <div class="seg-group" role="group" aria-label="Simulation Engine">
@@ -90,11 +91,11 @@
                 <span class="card-title"><span class="simple-step">01 ·</span> Input Mask (Target)</span>
                 <button class="text-btn adv-only" id="btnJumpImport">+ Import / Draw</button>
                 <label class="text-btn simple-only" for="simpleFileInput" style="cursor:pointer;">+ Upload .GDS / .PNG</label>
-                <input id="simpleFileInput" type="file" accept=".gds,.gds2,.png,.jpg,.jpeg,.bmp" style="display:none;" />
+                <input id="simpleFileInput" type="file" accept=".gds,.gds2,.gdsii,.png,.jpg,.jpeg,.bmp" style="display:none;" />
               </div>
               <div class="seg-group" style="width:100%;margin-bottom:7px;">
                 <button id="btnTabMyMasks" class="seg-item" style="flex:1;" type="button">My Masks (<span id="myMaskCount">0</span>)</button>
-                <button id="btnTabSamples" class="seg-item active" style="flex:1;" type="button">Samples (<span id="sampleMaskCount">6</span>)</button>
+                <button id="btnTabSamples" class="seg-item active" style="flex:1;" type="button">Samples (<span id="sampleMaskCount">8</span>)</button>
               </div>
               <div class="simple-only" style="margin-bottom:8px;">
                 <select id="simpleIccadSelect" class="input mono" style="font-size:11.5px;padding:5px 8px;">
@@ -301,36 +302,36 @@
                 <figure class="vp-tile">
                   <div class="vp-head"><span>01 Target</span><span class="key-chip key-target">Desired Circuit</span></div>
                   <div class="vp-sub">Ideal blue chip pattern you want on silicon</div>
-                  <div class="vp-frame" data-vp="0">
-                    <img id="imgTarget" alt="Target Layout" draggable="false" />
+                  <div class="vp-frame vp-pending" data-vp="0">
+                    <img id="imgTarget" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="Target Layout" draggable="false" />
                     <svg id="hlSvg0" class="hl-svg" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
                     <svg class="ruler-svg" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
-                    <div id="scaleBar0" class="scale-bar mono" title="Microscope scale bar = 1/4 of the total simulation window width">800 nm</div>
+                    <div id="scaleBar0" class="scale-bar mono" title="Microscope scale bar = 1/4 of the total simulation window width">400 nm</div>
                   </div>
                 </figure>
                 <figure class="vp-tile">
                   <div class="vp-head"><span>02 Photomask</span><button id="btnAmberOpcQuick" type="button" class="key-chip key-amber" style="cursor:pointer;" title="Amber = Added OPC Chrome (Serifs, Hammerheads, SRAFs); Red = Mousebite Cutouts. Click to adjust live right below!">Amber = OPC ✎</button></div>
                   <div class="vp-sub">Gray = base · Amber = added OPC · Red = cuts</div>
-                  <div class="vp-frame" data-vp="1">
-                    <img id="imgMask" alt="Photomask" draggable="false" />
+                  <div class="vp-frame vp-pending" data-vp="1">
+                    <img id="imgMask" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="Photomask" draggable="false" />
                     <svg id="hlSvg1" class="hl-svg" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
                     <svg class="ruler-svg" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
-                    <div id="scaleBar1" class="scale-bar mono" title="Microscope scale bar = 1/4 of the total simulation window width">800 nm</div>
+                    <div id="scaleBar1" class="scale-bar mono" title="Microscope scale bar = 1/4 of the total simulation window width">400 nm</div>
                   </div>
                 </figure>
                 <figure class="vp-tile">
                   <div class="vp-head"><span>03 Wafer Resist</span><span class="key-chip key-green">Actual Print</span></div>
                   <div class="vp-sub">Green = printed wafer · White line = target</div>
-                  <div class="vp-frame" data-vp="2">
-                    <img id="imgWafer" alt="Simulated Wafer Print" draggable="false" />
+                  <div class="vp-frame vp-pending" data-vp="2">
+                    <img id="imgWafer" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="Simulated Wafer Print" draggable="false" />
                     <svg class="ruler-svg" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
                   </div>
                 </figure>
                 <figure class="vp-tile">
                   <div class="vp-head"><span>04 Error Map</span><span class="key-chip key-red">Defects</span></div>
                   <div class="vp-sub">Red = missing · Amber = extra · Blue = drift</div>
-                  <div class="vp-frame" data-vp="3">
-                    <img id="imgError" alt="Error and PVBand Map" draggable="false" />
+                  <div class="vp-frame vp-pending" data-vp="3">
+                    <img id="imgError" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="Error and PVBand Map" draggable="false" />
                     <svg class="ruler-svg" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
                   </div>
                 </figure>
@@ -393,7 +394,7 @@
             </div>
 
             <div class="simple-only simple-footer">
-              <span><strong>Tip:</strong> Drag across any panel to measure lengths in <code>nm</code>, click <strong>Dimensions</strong> for exact piece sizes, or click <code>405nm · NA 0.40</code> to change Exposure (Annular / Dipole).</span>
+              <span><strong>Tip:</strong> Drag across any panel to measure lengths in <code>nm</code>, click <strong>Dimensions</strong> for exact piece sizes, or click <code>193nm · NA 1.35</code> to change Exposure (Annular / Dipole / Quasar).</span>
               <div class="btn-row" style="flex-wrap:nowrap;">
                 <button id="btnFooterOvernight" class="text-btn" style="white-space:nowrap;">Overnight Batch Queue</button>
                 <span class="muted-xs">·</span>
@@ -456,7 +457,7 @@
             </div>
             <div>
               <label class="field-lbl">Or Upload Custom .GDS / .PNG</label>
-              <input id="compactQuickFile" class="input" type="file" accept=".gds,.gds2,.png,.jpg,.bmp" />
+              <input id="compactQuickFile" class="input" type="file" accept=".gds,.gds2,.gdsii,.png,.jpg,.bmp" />
             </div>
             <div>
               <label class="field-lbl">Engines to Execute</label>
@@ -481,7 +482,7 @@
           </div>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:8px;">
             <div id="compactStatus" class="mono muted-xs">Select a layout &amp; engines, then click Run &amp; Compare. Live commands stream in the Terminal drawer below.</div>
-            <span id="compactExpPill" class="mono-pill" style="font-size:11px;color:var(--accent);border-color:rgba(229,160,13,0.35);">405nm · NA 0.40 · Conv</span>
+            <span id="compactExpPill" class="mono-pill" style="font-size:11px;color:var(--accent);border-color:rgba(229,160,13,0.35);">193nm · NA 1.35 · Quasar</span>
           </div>
         </section>
 
@@ -691,7 +692,7 @@
                 <div><label class="field-lbl">Layout Name</label><input id="gdsName" class="input" placeholder="e.g. Metal1 Clip A" /></div>
                 <div><label class="field-lbl">GDS Layer (blank = auto)</label><input id="gdsLayer" class="input mono" type="number" placeholder="Auto" /></div>
                 <div><label class="field-lbl">Window Override (nm)</label><input id="gdsWindow" class="input mono" type="number" placeholder="Auto fit" /></div>
-                <div><label class="field-lbl">Wavelength / NA</label><input id="gdsOpticsNote" class="input mono" value="405 nm · NA 0.40" disabled /></div>
+                <div><label class="field-lbl">Wavelength / NA</label><input id="gdsOpticsNote" class="input mono" value="193 nm · NA 1.35" disabled /></div>
               </div>
               <button id="btnImportGds" class="btn btn-primary btn-full" style="margin-top:10px;">Import .GDS into Studio</button>
             </section>
@@ -1097,6 +1098,7 @@
           <table class="data-table">
             <tbody>
               <tr><td class="mono" style="color:var(--accent);width:190px;">Auto OPC (Agentic AI)</td><td>Inspects physical wafer failure hotspots (<code>CORNER_ROUNDING</code>, <code>LINE_END_PULLBACK</code>, <code>INNER_BRIDGING</code>, <code>CD_BIAS</code>), chooses targeted fixes on the 9 OPC knobs, simulates them, and strictly keeps or reverts every move.</td></tr>
+              <tr><td class="mono" style="color:var(--accent);">Joint Source-Mask (SMO · GWO)</td><td>13-dimensional co-optimization of BOTH the scanner illumination pupil (4D: OAI source type, σ_out, σ_in, pole angle) AND the 9-parameter photomask OPC simultaneously via Mirjalili GWO.</td></tr>
               <tr><td class="mono" style="color:var(--accent);">Mirjalili Grey Wolf (GWO)</td><td>Implemented directly from Seyedali Mirjalili's 2014 swarm algorithm. Each "wolf" is a candidate 9-number OPC recipe. Every wave, the 3 best masks become Alpha (α), Beta (β), and Delta (δ) leaders; all other wolves move toward them using encircling math (<em>A = 2ar₁ − a</em>, shrinking <em>a: 2 → 0</em>) and are evaluated in a single batched S-Litho call.</td></tr>
               <tr><td class="mono" style="color:var(--accent);">Adaptive Hotspot OPC</td><td>Fast greedy coordinate search over the 9 OPC parameters—ideal for quick tests with minimal S-Litho evaluations.</td></tr>
               <tr><td class="mono" style="color:var(--accent);">Gradient ILT (Curvilinear)</td><td>Uses analytical FFT adjoint calculus to adjust <em>every single mask pixel</em> continuously (creating organic curved contours + SRAFs), with optional Campus S-Litho signoff.</td></tr>

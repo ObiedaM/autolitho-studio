@@ -18,11 +18,26 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import signal
 import sys
 import time
 from typing import Any, Dict, List
 
 from slitho import SLitho
+
+
+def _handle_termination_signal(signum: int, _frame: Any) -> None:
+    """Convert SIGTERM/SIGHUP into SystemExit so finally: sl.appTerminateAll() + flock release ALWAYS run."""
+    raise SystemExit(128 + signum)
+
+
+for _sig_name in ("SIGTERM", "SIGHUP"):
+    _sig = getattr(signal, _sig_name, None)
+    if _sig is not None:
+        try:
+            signal.signal(_sig, _handle_termination_signal)
+        except Exception:
+            pass
 
 DEFAULT_TEMPLATE = "/opt/synopsys/slitho/Y-2026.06/examples/Firm/FIRM_Serif_Correction.slo"
 DEFAULT_TEMPLATE_248 = "/opt/synopsys/slitho/Y-2026.06/examples/Firm/start_UV113_PDB.slo"
@@ -309,6 +324,8 @@ def run_job(payload: Dict[str, Any]) -> Dict[str, Any]:
             pass
 
         wins = sl.metrologyGetWindowNames(ch)
+        if not wins:
+            raise RuntimeError("No metrology windows found in S-Litho .slo template.")
         win = wins[0]
 
         if window_nm is not None:
@@ -380,9 +397,12 @@ def run_job(payload: Dict[str, Any]) -> Dict[str, Any]:
             gds_saved = None
             if export_gds_path:
                 try:
-                    os.makedirs(os.path.dirname(export_gds_path), exist_ok=True)
-                    sl.fileSaveLayout(ch, export_gds_path, "Exposure/Mask", "GDS")
-                    gds_saved = export_gds_path
+                    gds_expanded = os.path.expanduser(str(export_gds_path))
+                    gds_parent = os.path.dirname(gds_expanded)
+                    if gds_parent:
+                        os.makedirs(gds_parent, exist_ok=True)
+                    sl.fileSaveLayout(ch, gds_expanded, "Exposure/Mask", "GDS")
+                    gds_saved = gds_expanded
                 except Exception as gerr:
                     gds_saved = f"error:{gerr}"
 
@@ -401,9 +421,12 @@ def run_job(payload: Dict[str, Any]) -> Dict[str, Any]:
         saved_slo = None
         if save_slo_path:
             try:
-                os.makedirs(os.path.dirname(save_slo_path), exist_ok=True)
-                sl.fileSave(ch, save_slo_path)
-                saved_slo = save_slo_path
+                slo_expanded = os.path.expanduser(str(save_slo_path))
+                slo_parent = os.path.dirname(slo_expanded)
+                if slo_parent:
+                    os.makedirs(slo_parent, exist_ok=True)
+                sl.fileSave(ch, slo_expanded)
+                saved_slo = slo_expanded
             except Exception as serr:
                 saved_slo = f"error:{serr}"
 

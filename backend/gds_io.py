@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import io
 import math
+import re
 import struct
 import time
+import uuid
 from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 from PIL import Image, ImageDraw
@@ -125,6 +127,8 @@ def parse_gds_bytes(
     wavelength_nm: float = 405.0,
     na: float = 0.40,
     dose_nominal: float = 45.0,
+    immersion_index: float = 1.0,
+    source_type: str = "conventional",
     grid_size: int = 128,
 ) -> Tuple[LayoutSpec, Dict[str, Any]]:
     """Parse binary GDSII stream in pure Python and build a ready-to-optimize LayoutSpec."""
@@ -257,7 +261,8 @@ def parse_gds_bytes(
     rects = direct_rects if (all_axis_rects and 0 < len(direct_rects) <= 400) else rects_from_binary_mask(target_bin, window_nm, max_rects=200)
     outer_c, inner_c, line_ends, sraf_slots = detect_opc_anchors(target_bin, window_nm)
 
-    layout_id = f"custom_gds_{int(time.time())}"
+    layout_id = f"custom_gds_{int(time.time())}_{uuid.uuid4().hex[:6]}"
+    eff_imm = max(1.0, float(immersion_index or (1.44 if na > 0.95 else 1.0)))
     spec = LayoutSpec(
         id=layout_id,
         name=name,
@@ -270,6 +275,8 @@ def parse_gds_bytes(
         defocus_delta_nm=round(window_nm * 0.078, 1),
         dose_delta_pct=8.0,
         epe_spec_nm=round(max(12.0, window_nm * 0.015), 1),
+        source_type=source_type or "conventional",
+        immersion_index=eff_imm,
         rects=rects,
         tags=["custom-gds", f"layer-{chosen_layer}"],
         outer_corners=outer_c,
@@ -300,10 +307,15 @@ def parse_image_bytes(
     wavelength_nm: float = 405.0,
     na: float = 0.40,
     dose_nominal: float = 45.0,
+    immersion_index: float = 1.0,
+    source_type: str = "conventional",
     grid_size: int = 128,
 ) -> Tuple[LayoutSpec, Dict[str, Any]]:
     """Convert any uploaded .png/.jpg/.bmp target or mask tile (e.g. LithoBench/MaskOpt) into a LayoutSpec."""
-    img = Image.open(io.BytesIO(raw)).convert("L")
+    img_raw = Image.open(io.BytesIO(raw))
+    if img_raw.width * img_raw.height > 16_000_000:
+        raise ValueError(f"Image dimensions ({img_raw.width}x{img_raw.height}) exceed 16 MP safety limit.")
+    img = img_raw.convert("L")
     img = img.resize((grid_size, grid_size), resample=Image.Resampling.BILINEAR)
     arr = np.array(img, dtype=np.float32) / 255.0
     bw = (arr < threshold) if invert else (arr >= threshold)
@@ -317,7 +329,8 @@ def parse_image_bytes(
     rects = rects_from_binary_mask(target_bin, window_nm, threshold=0.5, max_rects=120)
     outer_c, inner_c, line_ends, sraf_slots = detect_opc_anchors(target_bin, window_nm)
 
-    layout_id = f"custom_img_{int(time.time())}"
+    layout_id = f"custom_img_{int(time.time())}_{uuid.uuid4().hex[:6]}"
+    eff_imm = max(1.0, float(immersion_index or (1.44 if na > 0.95 else 1.0)))
     spec = LayoutSpec(
         id=layout_id,
         name=name,
@@ -330,6 +343,8 @@ def parse_image_bytes(
         defocus_delta_nm=round(window_nm * 0.078, 1),
         dose_delta_pct=8.0,
         epe_spec_nm=round(max(12.0, window_nm * 0.015), 1),
+        source_type=source_type or "conventional",
+        immersion_index=eff_imm,
         rects=rects,
         tags=["custom-image", "lithobench-compatible"],
         outer_corners=outer_c,
@@ -357,6 +372,8 @@ def layout_from_custom_rects(
     defocus_delta_nm: float = 250.0,
     dose_delta_pct: float = 8.0,
     epe_spec_nm: float = 45.0,
+    immersion_index: float = 1.0,
+    source_type: str = "conventional",
     grid_size: int = 128,
 ) -> LayoutSpec:
     """Create a full LayoutSpec from rectangles drawn in the Interactive Mask Studio."""
@@ -378,7 +395,8 @@ def layout_from_custom_rects(
     target_bin = rasterize_rects(rects, window_nm, grid_size)
     outer_c, inner_c, line_ends, sraf_slots = detect_opc_anchors(target_bin, window_nm)
 
-    layout_id = f"drawn_{int(time.time())}"
+    layout_id = f"drawn_{int(time.time())}_{uuid.uuid4().hex[:6]}"
+    eff_imm = max(1.0, float(immersion_index or (1.44 if na > 0.95 else 1.0)))
     return LayoutSpec(
         id=layout_id,
         name=name.strip() or "Custom Drawn Layout",
@@ -391,6 +409,8 @@ def layout_from_custom_rects(
         defocus_delta_nm=defocus_delta_nm,
         dose_delta_pct=dose_delta_pct,
         epe_spec_nm=epe_spec_nm,
+        source_type=source_type or "conventional",
+        immersion_index=eff_imm,
         rects=rects,
         tags=["custom-drawn"],
         outer_corners=outer_c,
@@ -457,7 +477,7 @@ def parse_glp_text(
     rects = rects_from_binary_mask(target_bin, window_nm, threshold=0.5, max_rects=110)
     outer_c, inner_c, line_ends, sraf_slots = detect_opc_anchors(target_bin, window_nm)
 
-    slug = name.lower().replace(" ", "_")
+    slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", name.strip()).strip("_").lower()[:48] or f"glp_{uuid.uuid4().hex[:6]}"
     spec = LayoutSpec(
         id=f"iccad_{slug}",
         name=f"ICCAD2013 · {name}",

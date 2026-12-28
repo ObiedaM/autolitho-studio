@@ -87,8 +87,9 @@ class OpenILTEngine:
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             stderr_lines = []
+            stdout_chunks = []
 
-            def _pump():
+            def _pump_err():
                 assert proc.stderr is not None
                 for ln in proc.stderr:
                     clean = ln.strip()
@@ -96,14 +97,29 @@ class OpenILTEngine:
                         stderr_lines.append(clean)
                         console_bus.emit("OPENILT", clean)
 
-            t_err = threading.Thread(target=_pump, daemon=True)
+            def _pump_out():
+                assert proc.stdout is not None
+                stdout_chunks.append(proc.stdout.read())
+
+            t_err = threading.Thread(target=_pump_err, daemon=True)
+            t_out = threading.Thread(target=_pump_out, daemon=True)
             t_err.start()
-            assert proc.stdin is not None and proc.stdout is not None
-            proc.stdin.write(payload)
-            proc.stdin.close()
-            stdout = proc.stdout.read()
-            proc.wait(timeout=timeout_sec)
+            t_out.start()
+            assert proc.stdin is not None
+            try:
+                proc.stdin.write(payload)
+                proc.stdin.close()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=timeout_sec)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+                raise RuntimeError(f"Local OpenILT timed out after {timeout_sec}s and was terminated cleanly.")
+            t_out.join(timeout=5.0)
             t_err.join(timeout=2.0)
+            stdout = "".join(stdout_chunks)
             if BEGIN_TAG not in stdout or END_TAG not in stdout:
                 raise RuntimeError(f"Local OpenILT failed (rc={proc.returncode}): {' | '.join(stderr_lines[-5:])}")
 
