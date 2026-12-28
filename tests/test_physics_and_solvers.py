@@ -438,8 +438,9 @@ def test_v65_security_and_hardening_fixes() -> None:
     script_headless = generate_slitho_script(evil_lay, [r.to_dict() for r in evil_lay.rects], gui=False)
     script_gui = generate_slitho_script(evil_lay, [r.to_dict() for r in evil_lay.rects], gui=True)
     tree = ast.parse(script_headless)
-    # Only: docstring Expr, ImportFrom, Assign(TEMPLATE), FunctionDef(main), If(__name__)
-    assert len(tree.body) == 5, f"Unexpected injected top-level AST nodes in generated script: {len(tree.body)}"
+    # Only: docstring Expr, Import(os), ImportFrom(slitho), Assign(TEMPLATE), Assign(FALLBACK_TEMPLATE), FunctionDef(main), If(__name__)
+    assert len(tree.body) == 7, f"Unexpected injected top-level AST nodes in generated script: {len(tree.body)}"
+    assert "os.system" not in script_headless or script_headless.count('"""') == 2
     assert "--no-gui" in script_headless
     assert "--no-gui" not in script_gui and "input(" in script_gui
 
@@ -523,6 +524,95 @@ def test_v65_security_and_hardening_fixes() -> None:
     print("[PASS] 6. v6.5.0 security, XSS, path-traversal, script-injection, NaN/clamp & uniqueness regression suite passed")
 
 
+def test_v65_warmstart_ilt_gds_and_washout_fixes():
+    """Verify warm-start pack immunity, lossless stride=1 ILT GDS export, pinhole cleanup, 193i script & washout diagnosis."""
+    import tempfile
+    from scipy import ndimage
+    from backend.agent.self_improving_agent import PlaybookStore, generate_slitho_script
+    from backend.layouts.library import rasterize_rects
+
+    eng = LocalOpticalEngine(grid_size=128)
+    iccad_dir = ICCAD_BENCH_DIR
+
+    # 1. Warm-start immunity: stale all-zero recipe & mismatched optics must never cripple GWO
+    m1_1, _ = parse_glp_text((iccad_dir / "M1_test1.glp").read_text(encoding="utf-8"), name="M1_test1", window_nm=1600.0)
+    rec1 = recommend_exposure_for_layout(m1_1)
+    m1_1.wavelength_nm = float(rec1["wavelength_nm"]); m1_1.na = float(rec1["na"])
+    m1_1.immersion_index = float(rec1["immersion_index"]); m1_1.source_type = str(rec1["source_type"])
+    m1_1.sigma_inner = float(rec1["sigma_inner"]); m1_1.sigma_outer = float(rec1["sigma_outer"])
+    m1_1.polarization = str(rec1["polarization"]); m1_1.defocus_delta_nm = float(rec1["defocus_delta_nm"])
+
+    with tempfile.TemporaryDirectory() as td:
+        pb = PlaybookStore(Path(td) / "pb.json")
+        # Legacy stale all-zero entry from 405nm must be rejected by get_layout_prior
+        st = pb.load()
+        st["recipes_by_layout"][m1_1.id] = {
+            "recipe": OPCRecipe(serif_offset_nm=20.0).to_dict(),
+            "score": 37.4,
+            "engine": "Local Optical Engine (Abbe-Hopkins)",
+        }
+        pb.save(st)
+        assert pb.get_layout_prior(m1_1.id, layout=m1_1) is None, "Stale all-zero playbook prior was not filtered"
+        # Recording a trivial all-zero recipe must return False
+        assert not pb.record_layout_champion(m1_1.id, OPCRecipe().to_dict(), 10.0, 5.0, 5.0, 5.0, "Local", layout=m1_1)
+
+    r_cold = run_gwo_opc(m1_1, eng, pack_size=6, iterations=12, seed_recipe=None)
+    r_stale = run_gwo_opc(m1_1, eng, pack_size=6, iterations=12, seed_recipe=OPCRecipe(serif_offset_nm=20.0))
+    assert abs(r_stale.best.metrics.composite_score - r_cold.best.metrics.composite_score) < 1e-6, (
+        f"Trivial seed degraded GWO: stale={r_stale.best.metrics.composite_score} vs cold={r_cold.best.metrics.composite_score}"
+    )
+    assert r_stale.best.metrics.composite_score < 42.0, f"M1_test1 GWO failed to converge: {r_stale.best.metrics.composite_score}"
+
+    # Real non-trivial warm-start (cold winner) must strictly match or beat cold start
+    r_warm = run_gwo_opc(m1_1, eng, pack_size=6, iterations=12, seed_recipe=OPCRecipe.from_dict(r_cold.best_recipe))
+    assert r_warm.best.metrics.composite_score <= r_cold.best.metrics.composite_score + 1e-3, (
+        f"Valid warm-start regressed: {r_warm.best.metrics.composite_score} > {r_cold.best.metrics.composite_score}"
+    )
+
+    # 2. Gradient ILT lossless stride=1 GDS re-simulation + zero interior pinholes (M1_test3)
+    m1_3, _ = parse_glp_text((iccad_dir / "M1_test3.glp").read_text(encoding="utf-8"), name="M1_test3", window_nm=1600.0)
+    rec3 = recommend_exposure_for_layout(m1_3)
+    m1_3.wavelength_nm = float(rec3["wavelength_nm"]); m1_3.na = float(rec3["na"])
+    m1_3.immersion_index = float(rec3["immersion_index"]); m1_3.source_type = str(rec3["source_type"])
+    m1_3.sigma_inner = float(rec3["sigma_inner"]); m1_3.sigma_outer = float(rec3["sigma_outer"])
+    m1_3.polarization = str(rec3["polarization"]); m1_3.defocus_delta_nm = float(rec3["defocus_delta_nm"])
+
+    r_ilt = run_gradient_ilt(m1_3, eng, steps=80)
+    assert r_ilt.best.metrics.epe_violations == 0 and r_ilt.best.metrics.topology_ok
+    re_raster = rasterize_rects(r_ilt.best.mask_rects, m1_3.window_nm, 128)
+    diff_px = int(np.sum(np.abs(r_ilt.best.mask - re_raster) > 0.5))
+    assert diff_px == 0, f"Exported ILT GDS rects drifted by {diff_px} pixels from simulated grid!"
+    re_sim = eng.evaluate_rects(m1_3, r_ilt.best.mask_rects)
+    assert re_sim.metrics.topology_ok and re_sim.metrics.epe_violations == 0, (
+        f"Re-simulated ILT GDS failed: viols={re_sim.metrics.epe_violations}, bridges={re_sim.metrics.bridging_count}"
+    )
+    assert abs(re_sim.metrics.composite_score - r_ilt.best.metrics.composite_score) < 1e-2, (
+        f"ILT GDS score mismatch: {re_sim.metrics.composite_score} vs {r_ilt.best.metrics.composite_score}"
+    )
+    # Check zero enclosed tiny pinholes (<= 12 px) inside chrome
+    bw_ilt = (r_ilt.best.mask >= 0.5)
+    inv_lbl, n_h = ndimage.label(~bw_ilt)
+    border = set(inv_lbl[0, :].tolist()) | set(inv_lbl[-1, :].tolist()) | set(inv_lbl[:, 0].tolist()) | set(inv_lbl[:, -1].tolist())
+    small_holes = [int((inv_lbl == lb).sum()) for lb in range(1, n_h + 1) if lb not in border and (inv_lbl == lb).sum() <= 12]
+    assert not small_holes, f"Found uncleaned interior chrome pinholes in ILT mask: {small_holes}"
+
+    # 3. Sub-Rayleigh washout diagnostic on M1_test4 at 405nm/NA 0.40
+    m1_4, _ = parse_glp_text((iccad_dir / "M1_test4.glp").read_text(encoding="utf-8"), name="M1_test4", window_nm=1600.0)
+    out_405 = eng.evaluate_rects(m1_4, m1_4.rects)
+    assert any(h.kind == "SUB_RAYLEIGH_WASHOUT" for h in out_405.metrics.hotspots), (
+        f"Expected SUB_RAYLEIGH_WASHOUT hotspot on 405nm M1_test4, got {[h.kind for h in out_405.metrics.hotspots]}"
+    )
+
+    # 4. Standalone verify_slitho.py emits 193i Immersion BEFORE NA > 1.0 + Quasar pupil
+    script_193i = generate_slitho_script(m1_3, [r.to_dict() for r in m1_3.rects])
+    assert "/Process/Exposure/Liquid Immersion/Enabled" in script_193i
+    assert script_193i.index("Liquid Immersion/Enabled") < script_193i.index("Projection/NA")
+    assert "Wavelength', 193.00" in script_193i
+    assert "Multi Shape" in script_193i
+
+    print("[PASS] 7. Warm-start immunity, lossless stride=1 ILT GDS export, pinhole cleanup, washout diagnosis & 193i script verified")
+
+
 if __name__ == "__main__":
     test_optical_physics_and_adjoint_gradient()
     test_metrics_invariants()
@@ -530,4 +620,5 @@ if __name__ == "__main__":
     test_cutline_nils_and_solvers()
     test_v64_hardening_regression_fixes()
     test_v65_security_and_hardening_fixes()
+    test_v65_warmstart_ilt_gds_and_washout_fixes()
     print("\nALL AUTOLITHO PHYSICS & SOLVER VERIFICATION TESTS PASSED!")

@@ -303,8 +303,13 @@ def evaluate_lithography(
         epe_violations = 0
 
     # 4. Mask Complexity / MRC penalty
-    # Penalize excessive fragmentation or tiny sub-resolution noise
-    mrc_penalty = max(0.0, float(mrc_shots - 12)) * 0.15
+    # Linear for Manhattan VSA masks (<= 80 shots); smooth logarithmic taper above 80 shots
+    # so lossless stride=1 curvilinear ILT RLE decompositions stay comparable while still
+    # strictly rewarding fewer mask fragments.
+    if mrc_shots <= 80:
+        mrc_penalty = max(0.0, float(mrc_shots - 12)) * 0.15
+    else:
+        mrc_penalty = 10.2 + 2.5 * math.log1p((float(mrc_shots) - 80.0) / 40.0)
 
     # 4b. Industrial LRC Catastrophic Topology Check (Bridging Shorts, Pinching Opens, SRAF Printing)
     bridging_count, pinching_count, sraf_print_count, topo_hotspots = _check_wafer_topology(
@@ -339,6 +344,15 @@ def evaluate_lithography(
 
     # 6. Automated Spatial Hotspot Classification
     hotspots: List[Hotspot] = list(topo_hotspots)
+    if not w_bw.any() and t_bin.any():
+        hotspots.insert(0, Hotspot(
+            kind="SUB_RAYLEIGH_WASHOUT",
+            severity=1.0,
+            x_nm=0.0,
+            y_nm=0.0,
+            error_nm=round(window_nm * 0.25, 1),
+            recommendation="Total wafer washout (0 printed pixels): feature CD is below your current Rayleigh limit (0.5·λ/NA). Click 'Auto-Match Exposure' to switch to 193i NA 1.35.",
+        ))
     if len(edge_coords) > 0:
         # Local target fill ratio in a 9x9 window around each edge point distinguishes:
         # - fill < 0.32 -> outer corner or line-end tip

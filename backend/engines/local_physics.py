@@ -260,7 +260,8 @@ class LocalOpticalEngine:
     ) -> SimOutput:
         t0 = time.time()
         target = rasterize_rects(layout.rects, layout.window_nm, self.grid_size)
-        rects = rects_from_binary_mask(mask_grid, layout.window_nm, threshold=0.5, max_rects=160)
+        # Use lossless stride=1 RLE (max_rects=2000) so exported GDSII matches the simulated grid bit-for-bit
+        rects = rects_from_binary_mask(mask_grid, layout.window_nm, threshold=0.5, max_rects=2000)
         return self._evaluate_grid(layout, target, mask_grid.astype(np.float32), rects, weights=weights, threshold=threshold, t0=t0)
 
     def _evaluate_grid(

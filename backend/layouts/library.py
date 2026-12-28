@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, asdict
 from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
+from scipy import ndimage
 
 
 @dataclass
@@ -430,27 +431,74 @@ def rasterize_rects(
     return canvas
 
 
+def clean_ilt_mask_mrc(
+    mask: np.ndarray,
+    max_hole_px: int = 12,
+    min_speck_px: int = 3,
+) -> np.ndarray:
+    """Clean freeform pixel-level ILT masks for mask-shop MRC manufacturability.
+
+    1. Fills tiny enclosed sub-resolution pinholes inside chrome (<= max_hole_px) that cannot
+       be manufactured reliably and inflate e-beam shot count without aiding aerial contrast.
+    2. Drops tiny isolated 1-2 px floating noise specks (< min_speck_px) while preserving
+       larger emergent non-printing SRAFs and all connected main chrome shapes.
+    """
+    bw = (mask >= 0.5)
+    cleaned = bw.copy()
+
+    # 1. Fill enclosed interior chrome pinholes (ignore background components touching borders)
+    if max_hole_px > 0:
+        inv_lbl, n_holes = ndimage.label(~cleaned)
+        if n_holes > 0:
+            border_labels = (
+                set(inv_lbl[0, :].tolist())
+                | set(inv_lbl[-1, :].tolist())
+                | set(inv_lbl[:, 0].tolist())
+                | set(inv_lbl[:, -1].tolist())
+            )
+            counts = np.bincount(inv_lbl.ravel())
+            for lb in range(1, n_holes + 1):
+                if lb not in border_labels and counts[lb] <= max_hole_px:
+                    cleaned[inv_lbl == lb] = True
+
+    # 2. Remove tiny isolated floating specks (< min_speck_px)
+    if min_speck_px > 1:
+        fg_lbl, n_fg = ndimage.label(cleaned)
+        if n_fg > 0:
+            counts = np.bincount(fg_lbl.ravel())
+            for lb in range(1, n_fg + 1):
+                if counts[lb] < min_speck_px:
+                    cleaned[fg_lbl == lb] = False
+
+    return cleaned.astype(np.float32)
+
+
 def rects_from_binary_mask(
     mask: np.ndarray,
     window_nm: float,
     threshold: float = 0.5,
-    max_rects: int = 180,
+    max_rects: int = 2000,
 ) -> List[RectFeature]:
     """Convert a 2D binary mask (e.g. from ILT or uploaded PNG) into merged horizontal strip rectangles.
 
-    This allows feeding any arbitrary pixel-grid ILT mask directly into Synopsys S-Litho
-    and exporting clean Manhattan GDSII files without external polygon dependencies.
+    Uses lossless stride=1 RLE by default (max_rects=2000) so exported GDSII and S-Litho masks
+    match the simulated 128x128 pixel grid bit-for-bit (0 pixel aliasing). If a tight rectangle
+    budget forces coarsening, uses area-preserving block averaging (>= 0.5) rather than point decimation.
     """
     h, w = mask.shape
     bw = (mask >= threshold).astype(np.uint8)
-    dx = window_nm / w
-    dy = window_nm / h
     half = window_nm / 2.0
 
-    # Downsample gracefully if fine grid would exceed rectangle budget
     stride = 1
     while True:
-        sub = bw[::stride, ::stride]
+        if stride == 1:
+            sub = bw
+        else:
+            # Area-preserving block mean (avoids catastrophic point-decimation aliasing of narrow lines)
+            sh_t = max(1, h // stride)
+            sw_t = max(1, w // stride)
+            crop = bw[: sh_t * stride, : sw_t * stride].reshape(sh_t, stride, sw_t, stride)
+            sub = (crop.mean(axis=(1, 3)) >= 0.5).astype(np.uint8)
         sh, sw = sub.shape
         sdx = window_nm / sw
         sdy = window_nm / sh

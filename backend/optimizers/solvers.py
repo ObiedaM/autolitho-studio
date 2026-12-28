@@ -13,7 +13,7 @@ import numpy as np
 
 from ..engines.local_physics import LocalOpticalEngine, SimOutput
 from ..engines.slitho_ssh import SLithoSSHEngine
-from ..layouts.library import LayoutSpec, RectFeature, rasterize_rects, rects_from_binary_mask
+from ..layouts.library import LayoutSpec, RectFeature, clean_ilt_mask_mrc, rasterize_rects, rects_from_binary_mask
 from ..live_console import console_bus
 from ..metrics import safe_pct_reduction
 from .opc_recipe import OPCRecipe, PARAM_BOUNDS, PARAM_NAMES, apply_opc_recipe
@@ -128,63 +128,74 @@ def run_gwo_opc(
         active_mask[PARAM_NAMES.index("sraf_width_nm")] = 0.0
         active_mask[PARAM_NAMES.index("sraf_shift_nm")] = 0.0
 
-    # Initialize pack: wolf 0 = zero baseline, wolves 1..3 = CD-scaled physics priors/probes, rest = exploration
-    wolves = np.zeros((pack_size, dim), dtype=np.float64)
-    if seed_recipe is not None:
-        wolves[1] = np.clip(seed_recipe.to_vector(), lo, hi) * active_mask
-        start_rand = 2
-    else:
-        starter = OPCRecipe(
-            edge_bias_nm=round(18.0 * sc, 2),
-            serif_size_nm=round(150.0 * sc, 2),
-            serif_offset_nm=round(30.0 * sc, 2),
-            hammerhead_ext_nm=round(75.0 * sc, 2),
-            hammerhead_flare_nm=round(35.0 * sc, 2),
-            mousebite_size_nm=round(110.0 * sc, 2),
-            mousebite_offset_nm=round(15.0 * sc, 2),
-            sraf_width_nm=0.0,
-            sraf_shift_nm=0.0,
+    def _is_nontrivial_seed(rec: Optional[OPCRecipe]) -> bool:
+        if rec is None:
+            return False
+        d = rec.to_dict()
+        return any(
+            abs(float(d.get(k, 0.0))) > 1e-3
+            for k in ("edge_bias_nm", "serif_size_nm", "hammerhead_ext_nm", "mousebite_size_nm", "sraf_width_nm")
         )
-        wolves[1] = np.clip(starter.to_vector(), lo, hi) * active_mask
-        start_rand = 2
-        if pack_size >= 3:
-            # Gentle 193i-safe bias + serif + mousebite probe (prevents bridging on tight clips)
-            gentle = OPCRecipe(
-                edge_bias_nm=round(10.0 * sc, 2),
-                serif_size_nm=round(115.0 * sc, 2),
-                serif_offset_nm=round(12.0 * sc, 2),
-                hammerhead_ext_nm=round(45.0 * sc, 2),
-                hammerhead_flare_nm=round(20.0 * sc, 2),
-                mousebite_size_nm=round(65.0 * sc, 2),
-                mousebite_offset_nm=0.0,
-                sraf_width_nm=0.0,
-                sraf_shift_nm=0.0,
-            )
-            wolves[2] = np.clip(gentle.to_vector(), lo, hi) * active_mask
-            start_rand = 3
-        if pack_size >= 4:
-            # Zero-bias serif + mousebite probe (strong when baseline CD is already close to target)
-            zero_bias_probe = OPCRecipe(
-                edge_bias_nm=0.0,
-                serif_size_nm=round(95.0 * sc, 2),
-                serif_offset_nm=round(10.0 * sc, 2),
-                hammerhead_ext_nm=round(35.0 * sc, 2),
-                hammerhead_flare_nm=round(15.0 * sc, 2),
-                mousebite_size_nm=round(65.0 * sc, 2),
-                mousebite_offset_nm=0.0,
-                sraf_width_nm=0.0,
-                sraf_shift_nm=0.0,
-            )
+
+    valid_seed = seed_recipe if _is_nontrivial_seed(seed_recipe) else None
+
+    # Initialize pack: wolf 0 = zero baseline, always preserve CD-scaled physics starter probes,
+    # and inject a valid playbook warm-start as an EXTRA wolf (so warm-start is a strict superset
+    # of cold-start and can never cripple pack diversity or trap wolves at zero!).
+    wolves = np.zeros((pack_size, dim), dtype=np.float64)
+    starter = OPCRecipe(
+        edge_bias_nm=round(18.0 * sc, 2),
+        serif_size_nm=round(150.0 * sc, 2),
+        serif_offset_nm=round(30.0 * sc, 2),
+        hammerhead_ext_nm=round(75.0 * sc, 2),
+        hammerhead_flare_nm=round(35.0 * sc, 2),
+        mousebite_size_nm=round(110.0 * sc, 2),
+        mousebite_offset_nm=round(15.0 * sc, 2),
+        sraf_width_nm=0.0,
+        sraf_shift_nm=0.0,
+    )
+    gentle = OPCRecipe(
+        edge_bias_nm=round(10.0 * sc, 2),
+        serif_size_nm=round(115.0 * sc, 2),
+        serif_offset_nm=round(12.0 * sc, 2),
+        hammerhead_ext_nm=round(45.0 * sc, 2),
+        hammerhead_flare_nm=round(20.0 * sc, 2),
+        mousebite_size_nm=round(65.0 * sc, 2),
+        mousebite_offset_nm=0.0,
+        sraf_width_nm=0.0,
+        sraf_shift_nm=0.0,
+    )
+    zero_bias_probe = OPCRecipe(
+        edge_bias_nm=0.0,
+        serif_size_nm=round(95.0 * sc, 2),
+        serif_offset_nm=round(10.0 * sc, 2),
+        hammerhead_ext_nm=round(35.0 * sc, 2),
+        hammerhead_flare_nm=round(15.0 * sc, 2),
+        mousebite_size_nm=round(65.0 * sc, 2),
+        mousebite_offset_nm=0.0,
+        sraf_width_nm=0.0,
+        sraf_shift_nm=0.0,
+    )
+
+    wolves[1] = np.clip(starter.to_vector(), lo, hi) * active_mask
+    start_rand = 2
+    if pack_size >= 3:
+        wolves[2] = np.clip(gentle.to_vector(), lo, hi) * active_mask
+        start_rand = 3
+    if pack_size >= 4:
+        if valid_seed is not None:
+            wolves[3] = np.clip(valid_seed.to_vector(), lo, hi) * active_mask
+        else:
             wolves[3] = np.clip(zero_bias_probe.to_vector(), lo, hi) * active_mask
-            start_rand = 4
+        start_rand = 4
+    if pack_size >= 5 and valid_seed is not None:
+        # Also include local perturbation around the valid playbook prior while keeping random diversity
+        noise = rng.normal(0.0, 0.14, size=dim) * (hi - lo)
+        wolves[4] = np.clip((wolves[3] + noise) * active_mask, lo, hi)
+        start_rand = 5
 
     for i in range(start_rand, pack_size):
-        if i == 2 and seed_recipe is not None:
-            # Local perturbation around playbook prior
-            noise = rng.normal(0.0, 0.14, size=dim) * (hi - lo)
-            wolves[i] = np.clip((wolves[1] + noise) * active_mask, lo, hi)
-        else:
-            wolves[i] = (lo + rng.uniform(0.05, 0.75, size=dim) * (hi - lo)) * active_mask
+        wolves[i] = (lo + rng.uniform(0.05, 0.75, size=dim) * (hi - lo)) * active_mask
 
     history: List[OptimizationStep] = []
     total_evals = 0
@@ -586,7 +597,8 @@ def run_gradient_ilt(
         logits = np.clip(logits, -4.0, 4.0)
 
         if s % eval_interval == 0 or s == steps:
-            bin_mask = (cont_mask >= 0.5).astype(np.float32)
+            raw_bin = (cont_mask >= 0.5).astype(np.float32)
+            bin_mask = clean_ilt_mask_mrc(raw_bin, max_hole_px=12, min_speck_px=3)
             out = local_engine.evaluate_mask_grid(layout, bin_mask, weights=weights)
             total_evals += 1
             accepted = out.metrics.composite_score < best_out.metrics.composite_score - 1e-3
@@ -626,7 +638,7 @@ def run_gradient_ilt(
     # Optional rigorous Synopsys S-Litho Signoff verification of the synthesized ILT mask!
     if signoff_engine is not None:
         try:
-            ilt_rects = rects_from_binary_mask(best_mask, layout.window_nm, threshold=0.5, max_rects=120)
+            ilt_rects = rects_from_binary_mask(best_mask, layout.window_nm, threshold=0.5, max_rects=600)
             sl_base, sl_opt = signoff_engine.evaluate_batch(layout, [layout.rects, ilt_rects], weights=weights)
             baseline = sl_base
             accepted_sl = sl_opt.metrics.composite_score <= sl_base.metrics.composite_score
@@ -757,7 +769,13 @@ def run_smo_gwo(
     wolves = np.zeros((pack_size, dim), dtype=np.float64)
     wolves[0, m_dim:] = [cur_mode_idx, layout.sigma_outer, layout.sigma_inner, layout.pole_angle_deg]
 
-    starter = seed_recipe if seed_recipe is not None else OPCRecipe(
+    valid_seed = None
+    if seed_recipe is not None:
+        sd = seed_recipe.to_dict()
+        if any(abs(float(sd.get(k, 0.0))) > 1e-3 for k in ("edge_bias_nm", "serif_size_nm", "hammerhead_ext_nm", "mousebite_size_nm", "sraf_width_nm")):
+            valid_seed = seed_recipe
+
+    starter = OPCRecipe(
         edge_bias_nm=round(15.0 * sc, 2), serif_size_nm=round(145.0 * sc, 2), serif_offset_nm=round(30.0 * sc, 2),
         hammerhead_ext_nm=round(70.0 * sc, 2), hammerhead_flare_nm=round(35.0 * sc, 2),
         mousebite_size_nm=round(105.0 * sc, 2), mousebite_offset_nm=round(15.0 * sc, 2),
@@ -772,9 +790,12 @@ def run_smo_gwo(
         if i == 1:
             wolves[i, :m_dim] = np.clip(starter.to_vector(), mask_lo, mask_hi) * active_mask[:m_dim]
             wolves[i, m_dim:] = [1.0, 0.84, 0.52, 45.0]  # Annular starter
-        elif i == 2 and seed_recipe is None:
+        elif i == 2:
             wolves[i, :m_dim] = np.clip(gentle.to_vector(), mask_lo, mask_hi) * active_mask[:m_dim]
             wolves[i, m_dim:] = [5.0, 0.88, 0.56, 40.0]  # Quasar + gentle 193i-safe OPC starter
+        elif i == 3 and valid_seed is not None:
+            wolves[i, :m_dim] = np.clip(valid_seed.to_vector(), mask_lo, mask_hi) * active_mask[:m_dim]
+            wolves[i, m_dim:] = [cur_mode_idx, max(0.45, min(0.95, layout.sigma_outer)), max(0.15, min(0.78, layout.sigma_inner)), max(25.0, min(75.0, layout.pole_angle_deg))]
         else:
             wolves[i, :m_dim] = (mask_lo + rng.uniform(0.05, 0.72, size=m_dim) * (mask_hi - mask_lo)) * active_mask[:m_dim]
             sm = float(seed_modes[(i - 1) % len(seed_modes)])

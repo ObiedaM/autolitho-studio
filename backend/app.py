@@ -591,10 +591,23 @@ def api_load_iccad2013(req: LoadICCADRequest) -> Dict[str, Any]:
     if not fp.is_relative_to(ICCAD_BENCH_DIR.resolve()) or not fp.is_file():
         raise HTTPException(status_code=404, detail=f"ICCAD2013 benchmark '{safe_name}' not found.")
     spec, meta = parse_glp_text(fp.read_text(encoding="utf-8"), name=fp.stem, window_nm=req.window_nm)
+    rec = recommend_exposure_for_layout(spec)
+    spec.wavelength_nm = float(rec["wavelength_nm"])
+    spec.na = float(rec["na"])
+    spec.immersion_index = float(rec["immersion_index"])
+    spec.source_type = str(rec["source_type"])
+    spec.sigma_outer = float(rec["sigma_outer"])
+    spec.sigma_inner = float(rec["sigma_inner"])
+    spec.pole_angle_deg = float(rec["pole_angle_deg"])
+    spec.source_rotation_deg = float(rec["source_rotation_deg"])
+    spec.polarization = str(rec["polarization"])
+    spec.dose_nominal = float(rec["dose_nominal"])
+    spec.defocus_delta_nm = float(rec["defocus_delta_nm"])
+    spec.dose_delta_pct = float(rec["dose_delta_pct"])
     with _CUSTOM_LAYOUTS_LOCK:
         CUSTOM_LAYOUTS[spec.id] = spec
     _save_custom_layouts()
-    console_bus.emit("DATA", f"Loaded published ICCAD2013 benchmark {fp.stem} ({meta['source_polygons']} polygons -> {meta['rect_count']} rects)", level="ok")
+    console_bus.emit("DATA", f"Loaded published ICCAD2013 benchmark {fp.stem} ({meta['source_polygons']} polygons -> {meta['rect_count']} rects; auto-matched {rec['scanner_node']} {rec['source_type']})", level="ok")
     return {"ok": True, "layout": {**spec.to_summary(), "is_custom": True}, "meta": meta, "layouts": all_layout_summaries()}
 
 
@@ -1118,7 +1131,7 @@ def api_optimize_stop() -> Dict[str, Any]:
 
 def _execute_solver(req: OptimizeRequest, layout: LayoutSpec, template_slo: Optional[str], on_progress=None, cancel_event=None) -> OptimizationResult:
     engine = _select_engine(req.engine_mode, template_slo=template_slo)
-    prior = playbook_store.get_layout_prior(layout.id) if req.use_playbook else None
+    prior = playbook_store.get_layout_prior(layout.id, layout=layout) if req.use_playbook else None
     iters = max(1, min(int(req.iterations), 5000))
     pack = max(4, min(int(req.pack_size), 32))
 
@@ -1177,11 +1190,11 @@ def _execute_solver(req: OptimizeRequest, layout: LayoutSpec, template_slo: Opti
         return res
     if req.solver == "gwo_opc":
         res = run_gwo_opc(layout, engine, pack_size=pack, iterations=iters, seed_recipe=prior, on_progress=on_progress, cancel_event=cancel_event)
-        playbook_store.record_layout_champion(layout.id, res.best_recipe, res.best.metrics.composite_score, res.best.metrics.epe_mean_nm, res.best.metrics.l2_pct, res.best.metrics.pvband_pct, engine.name, res.total_evals)
+        playbook_store.record_layout_champion(layout.id, res.best_recipe, res.best.metrics.composite_score, res.best.metrics.epe_mean_nm, res.best.metrics.l2_pct, res.best.metrics.pvband_pct, engine.name, res.total_evals, layout=layout)
         return res
     if req.solver == "adaptive_opc":
         res = run_adaptive_opc(layout, engine, iterations=iters, seed_recipe=prior, on_progress=on_progress, cancel_event=cancel_event)
-        playbook_store.record_layout_champion(layout.id, res.best_recipe, res.best.metrics.composite_score, res.best.metrics.epe_mean_nm, res.best.metrics.l2_pct, res.best.metrics.pvband_pct, engine.name, res.total_evals)
+        playbook_store.record_layout_champion(layout.id, res.best_recipe, res.best.metrics.composite_score, res.best.metrics.epe_mean_nm, res.best.metrics.l2_pct, res.best.metrics.pvband_pct, engine.name, res.total_evals, layout=layout)
         return res
     if req.solver == "gradient_ilt":
         signoff = slitho_engine if (req.slitho_signoff or req.engine_mode == "slitho") else None
