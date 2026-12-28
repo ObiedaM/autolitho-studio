@@ -46,9 +46,9 @@
 | **5 Built-In Solvers** | **Agentic OPC**, **13D Joint SMO (Mirjalili GWO)**, **9D GWO**, **Adaptive Hotspot OPC**, and **FFT-Adjoint Curvilinear ILT** + live `130 ms` manual OPC sliders. | **`90/90`** runs strictly improved (`−58.7%` SMO avg; `−50.5%` ILT avg) · **`0`** shorts/opens |
 | **Upstream `OpenILT` Signoff** | Runs unmodified PyTorch [`OpenOPC/OpenILT`](https://github.com/OpenOPC/OpenILT) (`32T` CPU) wrapped in `run_openilt_with_signoff()` monotonic cross-oracle verification. | Catches cross-model transfer degradation (`68.28 > 67.62` on `M1_test4`) and safely reverts |
 | **4-Rule Industrial MRC** | 8-touching BFS net grouping, closed-form axis+diagonal bias cap, inter-net serif clipping & parent attachment, SRAF width cap, bias-tracked open-mouth mousebites. | **`90/90`** adversarial stress checks · `0` spacing, min-width, or chrome-hole violations |
-| **ICCAD-2013 LRC Homotopy** | Zero-floor boundary SDF EPE (`0.00 nm` exact) + 8-connected nominal & process-window bridging, pinching, and stray-SRAF topology penalties. | Exact `0.00` floor · catches `100%` of injected shorts, line breaks, and stray SRAF prints |
-| **Overnight `nohup` Daemon** | Queue `10–500` `.gds`/`.glp`/`.png` clips (or `+10 ICCAD`) locally or detached on Linux; close laptop and wake up to `.GDS` ZIP, CSV, RAPL telemetry & Dark/Paper PDF. | Pure-stdlib union boundary + LRC/MRC + 25-wave early-stop + `max_hours` cutoff |
-| **GDSII I/O & CD Metrology** | Pure-Python binary GDSII Layer `0` chrome + Layer `2` negative cutouts, drag-across-gate CD/NILS cutline gauge, part dimensions table, and printable HTML Lab Reports. | **`18/18`** lossless GDSII round-trips (`≤ 1.00 nm` / 1 DBU) · `0.0000` NILS spread |
+| **ICCAD-2013 LRC Homotopy** | Zero-floor boundary SDF EPE (`0.00 nm` exact) + 8-connected nominal & process-window bridging, pinching, Betti-1 ring-hole closure, and stray-SRAF penalties. | Exact `0.00` floor · catches `100%` of injected shorts, line breaks, closed holes & stray SRAF prints |
+| **Overnight `nohup` Daemon** | Queue `10–500` `.gds`/`.glp`/`.png` clips (or `+10 ICCAD`) locally or detached on Linux; close laptop and wake up to `.GDS` ZIP, CSV, RAPL telemetry & Dark/Paper PDF. | Pure-stdlib union boundary + LRC/MRC + fault-tolerant queue + 25-wave early-stop + `max_hours` cutoff |
+| **GDSII I/O & CD Metrology** | Pure-Python hierarchical GDSII (`BOUNDARY`, `BOX`, `PATH`, `SREF`, `AREF`) + `4×` supersampled non-Manhattan import, RGBA PNGs, Layer `0/2` export, drag CD/NILS gauge (`0.07%` analytical NILS err) & topbar GitHub update check. | **`18/18`** lossless GDSII round-trips (`≤ 1.00 nm` / 1 DBU) · **`58/58`** unit, polygon & S-Litho contract tests |
 
 ---
 
@@ -70,7 +70,7 @@
 
 ### Automated 5-Suite Mathematical Proof Scorecard
 
-Regenerate [`tests/verification_certificate.json`](tests/verification_certificate.json) (`ALL_SUITES_PASSED` in `177.97 s`) locally at any time with `python tests/verify_all_proofs.py` — full equations and derivations are documented in [`docs/ALGORITHMS_AND_PHYSICS.md`](docs/ALGORITHMS_AND_PHYSICS.md).
+Regenerate [`tests/verification_certificate.json`](tests/verification_certificate.json) (`ALL_SUITES_PASSED`) locally at any time with `python tests/verify_all_proofs.py` — backed by `58/58` additional GDSII/polygon, analytical NILS, FastAPI, packaging & Synopsys S-Litho C-API contract tests in `tests/`. Full equations are documented in [`docs/ALGORITHMS_AND_PHYSICS.md`](docs/ALGORITHMS_AND_PHYSICS.md).
 
 | Proof Suite | Status | Verified Certificate Metrics (`v6.5.0`) |
 | --- | :---: | --- |

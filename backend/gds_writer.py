@@ -7,11 +7,19 @@ that open directly in Synopsys S-Litho, Proteus LX, Custom Compiler, and KLayout
 from __future__ import annotations
 
 import math
+import re
 import struct
 from pathlib import Path
 from typing import Iterable, List, Tuple
 
 from .layouts.library import RectFeature
+
+_GDS_INT32_MAX = 2_000_000_000
+
+
+def _sanitize_gds_name(text: str, default: str = "AUTOLITHO_MASK") -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_$-]+", "_", str(text or "")).strip("_")[:32]
+    return cleaned or default
 
 
 def _record(rtype: int, dtype: int, payload: bytes = b"") -> bytes:
@@ -41,7 +49,7 @@ def _real8(value: float) -> bytes:
 
 
 def _pad_ascii(text: str) -> bytes:
-    raw = text.encode("ascii")
+    raw = _sanitize_gds_name(text).encode("ascii", errors="ignore")
     return raw if len(raw) % 2 == 0 else raw + b"\x00"
 
 
@@ -69,12 +77,22 @@ def write_gds(
 
     def _add_rect(r: RectFeature, layer: int) -> None:
         x0, y0, x1, y1 = r.bounds
+        if not (math.isfinite(x0) and math.isfinite(y0) and math.isfinite(x1) and math.isfinite(y1)):
+            return
+        if x1 <= x0 or y1 <= y0:
+            return
+        ix0 = max(-_GDS_INT32_MAX, min(_GDS_INT32_MAX, int(round(x0))))
+        iy0 = max(-_GDS_INT32_MAX, min(_GDS_INT32_MAX, int(round(y0))))
+        ix1 = max(-_GDS_INT32_MAX, min(_GDS_INT32_MAX, int(round(x1))))
+        iy1 = max(-_GDS_INT32_MAX, min(_GDS_INT32_MAX, int(round(y1))))
+        if ix1 <= ix0 or iy1 <= iy0:
+            return
         pts: List[Tuple[int, int]] = [
-            (int(round(x0)), int(round(y0))),
-            (int(round(x1)), int(round(y0))),
-            (int(round(x1)), int(round(y1))),
-            (int(round(x0)), int(round(y1))),
-            (int(round(x0)), int(round(y0))),
+            (ix0, iy0),
+            (ix1, iy0),
+            (ix1, iy1),
+            (ix0, iy1),
+            (ix0, iy0),
         ]
         chunks.append(_record(0x08, 0x00))  # BOUNDARY
         chunks.append(_record(0x0D, 0x02, struct.pack(">H", layer)))  # LAYER

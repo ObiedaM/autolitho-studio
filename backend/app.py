@@ -533,13 +533,97 @@ def api_console_stream():
     return StreamingResponse(_gen(), media_type="text/event-stream")
 
 
-# -------------------- Health, SSH & Security Watchdog --------------------
+# -------------------- Health, Update Check, SSH & Security Watchdog --------------------
+
+APP_VERSION = "6.5.0"
+GITHUB_RELEASES_API = "https://api.github.com/repos/ObiedaM/autolitho-studio/releases/latest"
+GITHUB_RELEASES_URL = "https://github.com/ObiedaM/autolitho-studio/releases/latest"
+_UPDATE_CACHE_LOCK = threading.Lock()
+_UPDATE_CACHE: Dict[str, Any] = {"ts": 0.0, "payload": None}
+
+
+def _parse_semver(tag: str) -> Tuple[int, int, int]:
+    """Parse semantic version tags like 'v6.5.0', '6.6.1', 'v7.0.0-beta' safely."""
+    clean = str(tag or "").strip().lstrip("vV")
+    clean = clean.split("-", 1)[0].split("+", 1)[0]
+    parts = re.findall(r"\d+", clean)
+    nums = [int(p) for p in parts[:3]]
+    while len(nums) < 3:
+        nums.append(0)
+    return (nums[0], nums[1], nums[2])
+
+
+def _safe_github_release_url(url: str) -> str:
+    u = str(url or "").strip()
+    if u.startswith("https://github.com/ObiedaM/autolitho-studio/releases"):
+        return u
+    return GITHUB_RELEASES_URL
+
+
+def check_github_latest_release(force: bool = False, timeout_sec: float = 3.0) -> Dict[str, Any]:
+    """Check GitHub Releases for a newer AutoLitho Studio version (cached 1h, silent when offline)."""
+    import urllib.request
+
+    now = time.time()
+    with _UPDATE_CACHE_LOCK:
+        cached = _UPDATE_CACHE.get("payload")
+        if (not force) and cached is not None and (now - float(_UPDATE_CACHE.get("ts", 0.0))) < 3600.0:
+            return dict(cached)
+
+    result: Dict[str, Any] = {
+        "ok": True,
+        "current_version": APP_VERSION,
+        "latest_version": None,
+        "update_available": False,
+        "release_url": GITHUB_RELEASES_URL,
+        "release_name": "",
+        "offline": True,
+    }
+    try:
+        req = urllib.request.Request(
+            GITHUB_RELEASES_API,
+            headers={
+                "Accept": "application/vnd.github+json",
+                "User-Agent": f"AutoLitho-Studio/{APP_VERSION}",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            if resp.status == 200:
+                data = json.loads(resp.read(262_144).decode("utf-8", errors="replace"))
+                tag = str(data.get("tag_name") or "").strip()
+                if tag:
+                    latest_clean = tag.lstrip("vV")
+                    cur_t = _parse_semver(APP_VERSION)
+                    lat_t = _parse_semver(tag)
+                    result = {
+                        "ok": True,
+                        "current_version": APP_VERSION,
+                        "latest_version": latest_clean,
+                        "update_available": lat_t > cur_t,
+                        "release_url": _safe_github_release_url(data.get("html_url", "")),
+                        "release_name": str(data.get("name") or f"v{latest_clean}")[:120],
+                        "offline": False,
+                    }
+    except Exception:
+        # Offline / firewalled / rate-limited: fail silently so offline mode never shows errors
+        pass
+
+    with _UPDATE_CACHE_LOCK:
+        _UPDATE_CACHE["ts"] = now
+        _UPDATE_CACHE["payload"] = dict(result)
+    return result
+
+
+@app.get("/api/update-check")
+def api_update_check(force: int = 0) -> Dict[str, Any]:
+    return check_github_latest_release(force=bool(force))
+
 
 @app.get("/api/health")
 def api_health() -> Dict[str, Any]:
     return {
         "status": "ok",
-        "version": "6.5.0",
+        "version": APP_VERSION,
         "local_engine": local_engine.name,
         "openilt": openilt_engine.status(),
         "gemini_api_configured": bool(get_active_gemini_key()),

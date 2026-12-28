@@ -19,6 +19,7 @@ import fcntl
 import json
 import os
 import signal
+import socket
 import sys
 import time
 from typing import Any, Dict, List
@@ -440,7 +441,7 @@ def run_job(payload: Dict[str, Any]) -> Dict[str, Any]:
             "template_used": template,
             "applied_exposure": applied_exposure,
             "saved_slo": saved_slo,
-            "host": os.uname().nodename,
+            "host": socket.gethostname(),
             "omp_threads": omp_threads,
             "lock_wait_sec": round(lock_wait, 3),
             "startup_sec": round(startup_sec, 3),

@@ -188,7 +188,8 @@ def test_instant_startup_and_frontend_hardening() -> None:
     html_src = (REPO / "frontend" / "index.html").read_text(encoding="utf-8")
     js_src = (REPO / "frontend" / "app.js").read_text(encoding="utf-8")
 
-    assert '<span class="wm-ver">6.5.0</span>' in html_src, "Stale version badge in frontend/index.html"
+    assert 'class="wm-ver' in html_src and '>6.5.0</' in html_src, "Stale version badge in frontend/index.html"
+    assert 'id="btnUpdateAvailable"' in html_src and 'id="btnVerCheck"' in html_src, "Missing topbar update checker controls"
     for img_id in ("imgTarget", "imgMask", "imgWafer", "imgError"):
         m = re.search(rf'<img[^>]*id="{img_id}"[^>]*>', html_src)
         assert m is not None, f"Missing #{img_id} in frontend/index.html"

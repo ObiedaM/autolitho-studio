@@ -21,7 +21,7 @@
           <path d="M9 3v18M15 3v18M3 9h18M3 15h18"></path>
         </svg>
         <span class="wm-title">AutoLitho Studio</span>
-        <span class="wm-ver">6.5.0</span>
+        <button id="btnVerCheck" class="wm-ver wm-ver-btn" type="button" title="Click to check GitHub for AutoLitho Studio updates">6.5.0</button>
       </div>
       <div class="v-sep"></div>
       <div class="seg-group" role="group" aria-label="Workspace Complexity">
@@ -38,6 +38,11 @@
     </div>
 
     <div class="topbar-right">
+      <a id="btnUpdateAvailable" class="update-pill hidden" href="https://github.com/ObiedaM/autolitho-studio/releases/latest" target="_blank" rel="noopener noreferrer" title="A newer version of AutoLitho Studio is available on GitHub Releases — click to download">
+        <span class="update-dot" aria-hidden="true"></span>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        <span id="updatePillLabel" class="mono">Update</span>
+      </a>
       <button id="serverStatusBtn" class="telemetry-btn" title="Open Server SSH Connection Manager">
         <span id="serverDot" class="status-dot dot-muted"></span>
         <span id="serverStatusLabel" class="mono">Local Mode</span>

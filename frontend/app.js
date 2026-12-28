@@ -2022,6 +2022,44 @@ function bindEvents() {
     };
   });
   if ($("btnSaveGeminiKey")) $("btnSaveGeminiKey").onclick = saveGeminiKey;
+  if ($("btnVerCheck")) $("btnVerCheck").onclick = () => checkForUpdates(true);
+}
+
+async function checkForUpdates(manual = false) {
+  const pill = $("btnUpdateAvailable");
+  const label = $("updatePillLabel");
+  const verBtn = $("btnVerCheck");
+  try {
+    const res = await apiFetch(`/api/update-check${manual ? "?force=1" : ""}`);
+    if (res && res.update_available && res.latest_version && pill) {
+      const safeUrl = String(res.release_url || "").startsWith("https://github.com/ObiedaM/autolitho-studio/releases")
+        ? res.release_url
+        : "https://github.com/ObiedaM/autolitho-studio/releases/latest";
+      pill.href = safeUrl;
+      if (label) label.textContent = `Update v${res.latest_version}`;
+      pill.title = `New AutoLitho Studio v${res.latest_version} available on GitHub (you have v${res.current_version}) — click to download`;
+      pill.classList.remove("hidden");
+      if (manual) {
+        const msg = $("opMessage");
+        if (msg) msg.textContent = `Update available: AutoLitho Studio v${res.latest_version} is live on GitHub Releases — click the amber Update button above to download.`;
+      }
+    } else {
+      if (pill) pill.classList.add("hidden");
+      if (manual) {
+        const msg = $("opMessage");
+        if (res && res.offline) {
+          if (msg) msg.textContent = `Offline mode — could not reach GitHub Releases to check for updates (current: v${res.current_version || "6.5.0"}).`;
+        } else {
+          if (msg) msg.textContent = `You're up to date on AutoLitho Studio v${(res && res.current_version) || "6.5.0"} (latest on GitHub).`;
+        }
+        if (verBtn) {
+          verBtn.title = res && res.offline ? "Offline — could not check GitHub" : `Up to date (v${(res && res.current_version) || "6.5.0"})`;
+        }
+      }
+    }
+  } catch (_) {
+    // Silent when offline or unavailable
+  }
 }
 
 async function init() {
@@ -2058,6 +2096,7 @@ async function init() {
       loadIccadBenchmarks(),
       loadExposurePresets(),
       loadSshConfig().then(() => probeServer()),
+      checkForUpdates(false),
     ]);
     await previewTask;
     await backgroundTasks;

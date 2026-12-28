@@ -21,6 +21,7 @@ import math
 import os
 import random
 import re
+import socket
 import subprocess
 import sys
 import time
@@ -761,7 +762,7 @@ def main() -> None:
         "name": spec.get("name", spec["batch_id"]),
         "mode": "REMOTE_DETACHED_LINUX",
         "daemon_version": "6.5-hardened",
-        "host": os.uname().nodename,
+        "host": socket.gethostname(),
         "pid": os.getpid(),
         "status": "running",
         "auto_exposure_per_mask": auto_match,

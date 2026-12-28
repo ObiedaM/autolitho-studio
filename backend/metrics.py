@@ -225,6 +225,34 @@ def _check_wafer_topology(
                     recommendation="Sub-resolution assist feature printed on silicon — reduce SRAF width below 0.55×Rayleigh or shift outward",
                 ))
 
+    # 4. Betti-1 Enclosed Hole Closure (ring/donut/frame interior clear opening bridged shut)
+    inv_t_lbl, n_holes = ndimage.label(~t_bw)
+    if n_holes > 0:
+        border_holes = (
+            set(inv_t_lbl[0, :].tolist())
+            | set(inv_t_lbl[-1, :].tolist())
+            | set(inv_t_lbl[:, 0].tolist())
+            | set(inv_t_lbl[:, -1].tolist())
+        )
+        for hid in range(1, n_holes + 1):
+            if hid in border_holes:
+                continue
+            h_mask = (inv_t_lbl == hid)
+            h_area = int(np.sum(h_mask))
+            if h_area >= 12 and float(np.sum(h_mask & w_bw)) / float(h_area) > 0.85:
+                bridging_count += 1
+                coords = np.argwhere(h_mask)
+                r, c = np.mean(coords, axis=0)
+                x_nm, y_nm = _rc_to_nm(float(r), float(c))
+                topo_hotspots.append(Hotspot(
+                    kind="BRIDGING_SHORT",
+                    severity=1.0,
+                    x_nm=x_nm,
+                    y_nm=y_nm,
+                    error_nm=round(math.sqrt(h_area) * px_nm, 1),
+                    recommendation="Enclosed ring/frame clear hole bridged shut — apply negative bias or deepen inner mousebites",
+                ))
+
     return bridging_count, pinching_count, sraf_print_count, topo_hotspots
 
 
