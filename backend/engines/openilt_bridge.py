@@ -151,7 +151,7 @@ class OpenILTEngine:
         o_wmin = np.array(resp["opt_wafer_min"], dtype=np.float32)
         o_wmax = np.array(resp["opt_wafer_max"], dtype=np.float32)
         o_aer = np.array(resp["opt_aerial_nom"], dtype=np.float32)
-        o_rects = rects_from_binary_mask(o_mask, layout.window_nm, threshold=0.5, max_rects=140)
+        o_rects = rects_from_binary_mask(o_mask, layout.window_nm, threshold=0.5, max_rects=400)
         o_metrics = evaluate_lithography(
             target=target, mask=o_mask, wafer_nom=o_wn, wafer_min=o_wmin, wafer_max=o_wmax,
             window_nm=layout.window_nm, epe_spec_nm=layout.epe_spec_nm, mrc_shots=len(o_rects),
@@ -203,7 +203,7 @@ class OpenILTEngine:
             return b_sim, o_sim, meta
 
         try:
-            ilt_rects = rects_from_binary_mask(o_sim.mask, layout.window_nm, threshold=0.5, max_rects=140)
+            ilt_rects = rects_from_binary_mask(o_sim.mask, layout.window_nm, threshold=0.5, max_rects=400)
             if hasattr(signoff_engine, "evaluate_batch"):
                 sl_base, sl_opt = signoff_engine.evaluate_batch(layout, [layout.rects, ilt_rects])
             else:

@@ -68,11 +68,12 @@ class BatchManager:
         bdir = self._batch_dir(bid)
         csv_path = bdir / "summary.csv"
         fields = [
-            "index", "layout_id", "layout_name", "solver", "engine_mode", "status",
+            "index", "layout_id", "layout_name", "solver", "engine_mode", "metrics_source", "status",
             "base_score", "opt_score", "improvement_pct",
             "base_epe_nm", "opt_epe_nm", "epe_reduction_pct",
             "base_epe_max_nm", "opt_epe_max_nm", "base_violations", "opt_violations",
             "base_l2_pct", "opt_l2_pct", "base_pvb_pct", "opt_pvb_pct",
+            "bridging_count", "pinching_count", "min_wafer_clearance_nm",
             "mrc_shots", "total_evals", "runtime_sec", "run_id", "error",
         ]
         with csv_path.open("w", newline="", encoding="utf-8") as fh:
@@ -84,15 +85,30 @@ class BatchManager:
         # Detailed Publication-Grade Morning HTML Report with SVG Chart, Energy Telemetry & Per-Mask Visual Cards!
         items = state.get("items", [])
         done_items = [it for it in items if it.get("status") == "done"]
-        avg_imp = round(sum(float(it.get("improvement_pct", 0.0) or 0.0) for it in done_items) / max(len(done_items), 1), 2)
-        avg_epe = round(sum(float(it.get("epe_reduction_pct", 0.0) or 0.0) for it in done_items) / max(len(done_items), 1), 2)
+        skipped_items = [it for it in items if it.get("status") == "skipped"]
+        active_total = max(len(items) - len(skipped_items), 0)
+        has_native_slitho = (
+            str(state.get("metrics_source") or "").startswith("native_slitho")
+            or any(str(it.get("metrics_source") or "").startswith("native_slitho") for it in done_items)
+        )
+        avg_imp = round(sum(float(it.get("improvement_pct", 0.0) or 0.0) for it in done_items) / max(len(done_items), 1), 2) if done_items else 0.0
+        avg_epe = round(sum(float(it.get("epe_reduction_pct", 0.0) or 0.0) for it in done_items) / max(len(done_items), 1), 2) if done_items else 0.0
         avg_l2_drop = round(
             sum(float(it.get("base_l2_pct", 0.0) or 0.0) - float(it.get("opt_l2_pct", 0.0) or 0.0) for it in done_items) / max(len(done_items), 1),
             2,
-        )
+        ) if done_items else 0.0
         l2_kpi_txt = f"−{avg_l2_drop:.2f} pts" if avg_l2_drop >= 0 else f"+{abs(avg_l2_drop):.2f} pts"
         l2_kpi_cls = "mono gain-txt" if avg_l2_drop >= 0 else "mono"
-        l2_kpi_sub = " (preview)" if state.get("pulled_from_server") else ""
+        l2_kpi_sub = " (preview)" if (state.get("pulled_from_server") and not has_native_slitho) else ""
+        if has_native_slitho:
+            rt_m = str(state.get("runtime_mode") or "")
+            rt_lbl = " · Full Parity" if rt_m == "full_parity" else (" · Native Contour" if rt_m == "stdlib_fallback" else "")
+            metrics_badge_html = f"<span class='b ok' style='margin-left:8px;'>Native S-Litho Metrics{html.escape(rt_lbl)}</span>"
+        elif state.get("pulled_from_server"):
+            metrics_badge_html = "<span class='b pend' style='margin-left:8px;'>Legacy Preview Metrics</span>"
+        else:
+            metrics_badge_html = ""
+        skipped_kpi_sub = f" <span class='sub'>({len(skipped_items)} skipped)</span>" if skipped_items else ""
         tot_sec = round(sum(float(it.get("runtime_sec", 0.0) or 0.0) for it in done_items), 1)
         if tot_sec <= 0.0:
             tot_sec = round(float(state.get("elapsed_sec", 0.0) or 0.0), 1)
@@ -163,28 +179,50 @@ class BatchManager:
             except (TypeError, ValueError):
                 return html.escape(str(val))
 
-        # Build compact, print-safe horizontal Before vs After EPE SVG bar chart (CSS-styled fills so light/dark print stays razor sharp!)
+        # Build compact, print-safe horizontal Before vs After EPE SVG bar chart with 999.0 sentinel outlier clamping!
         bar_rows = []
-        max_epe = max([float(it.get("base_epe_nm", 1) or 1) for it in done_items] + [10.0])
+        healthy_vals: List[float] = []
+        for it in done_items[:24]:
+            for key in ("base_epe_nm", "opt_epe_nm"):
+                raw_v = it.get(key)
+                if raw_v not in ("", None):
+                    try:
+                        fv = float(raw_v)
+                        if 0.0 < fv < 500.0:
+                            healthy_vals.append(fv)
+                    except (TypeError, ValueError):
+                        pass
+        chart_cap = max((max(healthy_vals) * 1.15) if healthy_vals else 100.0, 25.0)
+        any_clamped = False
         row_h = 22
         for i, it in enumerate(done_items[:24]):
             y = 8 + i * row_h
             b_v = float(it.get("base_epe_nm", 0) or 0)
             o_v = float(it.get("opt_epe_nm", 0) or 0)
-            b_w = max(3.0, (b_v / max_epe) * 480.0)
-            o_w = max(3.0, (o_v / max_epe) * 480.0)
+            b_clamped = b_v > chart_cap
+            o_clamped = o_v > chart_cap
+            if b_clamped or o_clamped:
+                any_clamped = True
+            b_w = max(3.0, min(480.0, (min(b_v, chart_cap) / chart_cap) * 480.0))
+            o_w = max(3.0, min(480.0, (min(o_v, chart_cap) / chart_cap) * 480.0))
             lbl = html.escape(f"#{i + 1} {str(it.get('layout_name', ''))[:26]}")
             epe_red_s = _fmt_delta_pct(it.get("epe_reduction_pct"))
+            b_txt = f"{b_v:.1f} nm (clipped)" if b_clamped else f"{b_v:.1f} nm"
+            o_txt = f"{o_v:.1f} nm (clipped · {epe_red_s})" if o_clamped else f"{o_v:.1f} nm ({epe_red_s})"
             bar_rows.append(
                 f'<text x="0" y="{y + 13}" class="svg-lbl">{lbl}</text>'
                 f'<rect x="215" y="{y}" width="{b_w:.1f}" height="7.5" rx="1.5" class="svg-bar-base" />'
-                f'<text x="{221 + b_w:.1f}" y="{y + 7}" class="svg-val-base">{b_v:.1f} nm</text>'
+                f'<text x="{221 + b_w:.1f}" y="{y + 7}" class="svg-val-base">{b_txt}</text>'
                 f'<rect x="215" y="{y + 9}" width="{o_w:.1f}" height="7.5" rx="1.5" class="svg-bar-opt" />'
-                f'<text x="{221 + o_w:.1f}" y="{y + 16}" class="svg-val-opt">{o_v:.1f} nm ({epe_red_s})</text>'
+                f'<text x="{221 + o_w:.1f}" y="{y + 16}" class="svg-val-opt">{o_txt}</text>'
             )
         svg_h = max(48, 16 + len(bar_rows) * row_h)
+        clamp_note = (
+            f'<div class="sub mono" style="margin-top:5px;">Note: Extreme/sentinel EPE values (&gt; {chart_cap:.0f} nm) are visually clamped to keep healthy layout bars legible.</div>'
+            if any_clamped else ""
+        )
         epe_chart_svg = (
-            f'<svg viewBox="0 0 860 {svg_h}" class="epe-svg" style="width:100%;height:auto;max-height:{svg_h}px;display:block;">{"".join(bar_rows)}</svg>'
+            f'<svg viewBox="0 0 860 {svg_h}" class="epe-svg" style="width:100%;height:auto;max-height:{svg_h}px;display:block;">{"".join(bar_rows)}</svg>{clamp_note}'
             if bar_rows
             else '<div class="sub">No completed masks yet.</div>'
         )
@@ -198,8 +236,29 @@ class BatchManager:
         rows_html = []
         for idx, it in enumerate(items, 1):
             st = str(it.get("status", "pending"))
-            cls = "ok" if st == "done" else ("err" if st == "failed" else "pend")
+            if st == "done":
+                cls = "ok"
+            elif st == "failed":
+                cls = "err"
+            elif st == "skipped":
+                cls = "skip"
+            else:
+                cls = "pend"
+            if st == "skipped":
+                reason = html.escape(str(it.get("error") or "Skipped (empty or unsupported)"))
+                rows_html.append(
+                    f"<tr class='skip-row'>"
+                    f"<td class='mono'>{idx}</td>"
+                    f"<td><strong>{html.escape(str(it.get('layout_name', it.get('layout_id', ''))))}</strong></td>"
+                    f"<td class='mono'>{html.escape(str(it.get('solver', '')))}</td>"
+                    f"<td><span class='b skip' title='{reason}'>SKIPPED</span></td>"
+                    f"<td colspan='7' class='mono sub'>{reason}</td>"
+                    f"</tr>"
+                )
+                continue
             gain_str = _fmt_delta_pct(it.get("improvement_pct"))
+            clr_val = it.get("min_wafer_clearance_nm")
+            clr_str = f"{float(clr_val):.1f} nm" if clr_val not in (None, "") else "—"
             rows_html.append(
                 f"<tr>"
                 f"<td class='mono'>{idx}</td>"
@@ -211,7 +270,7 @@ class BatchManager:
                 f"<td class='mono'>{_nv(it.get('base_epe_nm'))} → <strong>{_nv(it.get('opt_epe_nm'), ' nm')}</strong></td>"
                 f"<td class='mono'>{_nv(it.get('base_violations'))} → <strong>{_nv(it.get('opt_violations'))}</strong></td>"
                 f"<td class='mono'>{_nv(it.get('base_l2_pct'), '%')} → <strong>{_nv(it.get('opt_l2_pct'), '%')}</strong></td>"
-                f"<td class='mono'>{_nv(it.get('mrc_shots'))}</td>"
+                f"<td class='mono'>{html.escape(clr_str)}</td>"
                 f"<td class='mono'>{_nv(it.get('runtime_sec'), 's')}</td>"
                 f"</tr>"
             )
@@ -243,13 +302,23 @@ class BatchManager:
                 )
             hs_after = it.get("hotspots_after") or []
             hs_txt = (
-                " · ".join(f"{h.get('kind')} ({h.get('error_nm')} nm)" for h in hs_after[:3])
+                " · ".join(f"{h.get('kind')} ({h.get('error_nm')} nm)" for h in hs_after[:4])
                 if hs_after
                 else "PASS — Zero critical hotspots remaining"
             )
+            clr_v = it.get("min_wafer_clearance_nm")
+            b_cnt = int(it.get("bridging_count") or 0)
+            p_cnt = int(it.get("pinching_count") or 0)
+            clr_badge_str = ""
+            if b_cnt > 0 or p_cnt > 0:
+                clr_badge_str = f" · <span style='color:var(--err);font-weight:700;'>LRC FAIL ({b_cnt} bridge, {p_cnt} pinch)</span>"
+            elif clr_v not in (None, ""):
+                clr_f = float(clr_v)
+                clr_col = "var(--a)" if clr_f < 25.0 else "var(--ok)"
+                clr_badge_str = f" · <span style='color:{clr_col};font-weight:600;'>Min Clearance {clr_f:.1f} nm</span>"
             img_grid = ""
             if p:
-                preview_tag = " (Abbe–Hopkins preview of S-Litho winner)" if state.get("pulled_from_server") else ""
+                preview_tag = " (Abbe–Hopkins visual preview of S-Litho winner)" if state.get("pulled_from_server") else ""
                 img_grid = f"""
                 <div class="grid4">
                   <div class="fig"><img src="{_safe_img_uri(p.get('base_wafer_png'))}" /><span>Before · Uncorrected Wafer</span></div>
@@ -260,16 +329,18 @@ class BatchManager:
             evals_str = f"{int(it['total_evals']):,} evals" if it.get("total_evals") not in (None, "", 0) else "—"
             rects_str = f"{html.escape(str(it['mrc_shots']))} mask rects" if it.get("mrc_shots") not in (None, "") else "— rects"
             max_epe_str = f" (max {html.escape(str(it['opt_epe_max_nm']))} nm)" if it.get("opt_epe_max_nm") not in (None, "") else ""
+            item_msrc = str(it.get("metrics_source") or "")
+            msrc_pill = " · Native S-Litho" if item_msrc.startswith("native_slitho") else (" · Legacy Preview" if item_msrc == "legacy_preview" else "")
             detail_cards.append(f"""
             <section class="card mask-card">
               <div class="mc-head">
                 <div>
                   <h3>#{idx + 1} · {html.escape(str(it.get('layout_name', '')))}</h3>
-                  <div class="mono sub">Solver: {html.escape(str(it.get('solver', '')))} · {evals_str} · {_nv(it.get('runtime_sec'), 's')} · {rects_str}</div>
+                  <div class="mono sub">Solver: {html.escape(str(it.get('solver', '')))} · {evals_str} · {_nv(it.get('runtime_sec'), 's')} · {rects_str}{html.escape(msrc_pill)}</div>
                 </div>
                 <div class="mono" style="text-align:right;">
                   <div class="gain-txt" style="font-weight:700;">Score {_nv(it.get('base_score'))} → {_nv(it.get('opt_score'))} ({_fmt_delta_pct(it.get('improvement_pct'))})</div>
-                  <div class="sub">EPE {_nv(it.get('base_epe_nm'))} → {_nv(it.get('opt_epe_nm'), ' nm')}{max_epe_str} · L2 {_nv(it.get('base_l2_pct'), '%')} → {_nv(it.get('opt_l2_pct'), '%')} · PVB {_nv(it.get('opt_pvb_pct'), '%')}</div>
+                  <div class="sub">EPE {_nv(it.get('base_epe_nm'))} → {_nv(it.get('opt_epe_nm'), ' nm')}{max_epe_str} · L2 {_nv(it.get('base_l2_pct'), '%')} → {_nv(it.get('opt_l2_pct'), '%')} · PVB {_nv(it.get('opt_pvb_pct'), '%')}{clr_badge_str}</div>
                 </div>
               </div>
               {smo_banner}
@@ -316,6 +387,8 @@ class BatchManager:
   .b.ok {{ background:rgba(34,178,108,0.18); color:#86efac; }}
   .b.err {{ background:rgba(225,68,86,0.18); color:#fda4af; }}
   .b.pend {{ background:rgba(229,160,13,0.18); color:#fcd34d; }}
+  .b.skip {{ background:rgba(161,161,170,0.2); color:#d4d4d8; }}
+  tr.skip-row td {{ opacity:0.75; }}
   .mc-head {{ display:flex; justify-content:space-between; align-items:flex-start; gap:10px; margin-bottom:8px; }}
   .grid4 {{ display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin:8px 0; }}
   .fig {{ background:#09090b; border:1px solid var(--b); border-radius:6px; overflow:hidden; text-align:center; }}
@@ -337,6 +410,7 @@ class BatchManager:
   body.paper-mode .b.ok {{ background:#dcfce7; color:#166534; }}
   body.paper-mode .b.err {{ background:#fee2e2; color:#991b1b; }}
   body.paper-mode .b.pend {{ background:#fef3c7; color:#92400e; }}
+  body.paper-mode .b.skip {{ background:#e2e8f0; color:#475569; }}
   body.paper-mode .smo-pill {{ background:#fef3c7; color:#78350f; border-color:#f59e0b; }}
   body.paper-mode .fig span {{ background:#f1f5f9; color:#0f172a; border-top:1px solid #cbd5e1; }}
 
@@ -363,7 +437,7 @@ class BatchManager:
 </head><body>
 <header>
   <div>
-    <div class="mono" style="color:var(--a);font-size:10.5px;">AUTOLITHO STUDIO v6.5.0 · DETAILED OVERNIGHT ENGINEERING REPORT</div>
+    <div class="mono" style="color:var(--a);font-size:10.5px;">AUTOLITHO STUDIO v6.6.0 · DETAILED OVERNIGHT ENGINEERING REPORT{metrics_badge_html}</div>
     <h1 style="margin-top:3px;font-size:21px;">{html.escape(state.get('name', bid))}</h1>
     <div class="mono sub">Engine: {html.escape(str(state.get('engine_mode')))} · Exposure: {html.escape(str(state.get('exposure_label', 'Default')))} · Started: {html.escape(str(state.get('created_at', '')))} · Status: {html.escape(str(state.get('status'))).upper()}</div>
   </div>
@@ -374,7 +448,7 @@ class BatchManager:
 </header>
 
 <div class="kpis">
-  <div class="kpi"><small>Masks Completed</small><b class="mono">{len(done_items)} / {len(items)}</b></div>
+  <div class="kpi"><small>Masks Completed</small><b class="mono">{len(done_items)} / {active_total}{skipped_kpi_sub}</b></div>
   <div class="kpi"><small>Mean Score Drop</small><b class="mono gain-txt">−{avg_imp}%</b></div>
   <div class="kpi"><small>Mean EPE Drop</small><b class="mono gain-txt">−{avg_epe}%</b></div>
   <div class="kpi"><small>Avg L2 Delta{l2_kpi_sub}</small><b class="{l2_kpi_cls}">{l2_kpi_txt}</b></div>
@@ -416,7 +490,7 @@ class BatchManager:
 <section class="card">
   <h2>Full Batch Quantitative Ledger</h2>
   <table>
-    <thead><tr><th>#</th><th>Mask Layout</th><th>Solver</th><th>Status</th><th>Score</th><th>Gain</th><th>Mean EPE</th><th>Violations</th><th>L2 Error</th><th>Rects</th><th>Time</th></tr></thead>
+    <thead><tr><th>#</th><th>Mask Layout</th><th>Solver</th><th>Status</th><th>Score</th><th>Gain</th><th>Mean EPE</th><th>Violations</th><th>L2 Error</th><th>Clearance</th><th>Time</th></tr></thead>
     <tbody>{''.join(rows_html)}</tbody>
   </table>
 </section>
@@ -434,6 +508,7 @@ class BatchManager:
                 items = st.get("items", [])
                 done = sum(1 for x in items if x.get("status") == "done")
                 failed = sum(1 for x in items if x.get("status") == "failed")
+                skipped = sum(1 for x in items if x.get("status") == "skipped")
                 if st.get("status") in ("running", "paused") and self._active_id != st.get("batch_id"):
                     st["status"] = "interrupted"
                 out.append({
@@ -441,11 +516,14 @@ class BatchManager:
                     "name": st.get("name", st["batch_id"]),
                     "status": st.get("status", "unknown"),
                     "engine_mode": st.get("engine_mode", "local"),
+                    "metrics_source": st.get("metrics_source", ""),
+                    "pulled_from_server": bool(st.get("pulled_from_server", False)),
                     "exposure_label": st.get("exposure_label", ""),
                     "created_at": st.get("created_at", ""),
                     "total_items": len(items),
                     "completed_items": done,
                     "failed_items": failed,
+                    "skipped_items": skipped,
                     "elapsed_sec": st.get("elapsed_sec", 0.0),
                 })
             except Exception:
@@ -661,6 +739,10 @@ class BatchManager:
                             "opt_l2_pct": round(float(om["l2_pct"]), 2),
                             "base_pvb_pct": round(float(bm["pvband_pct"]), 1),
                             "opt_pvb_pct": round(float(om["pvband_pct"]), 1),
+                            "bridging_count": int(om.get("bridging_count", 0) or 0),
+                            "pinching_count": int(om.get("pinching_count", 0) or 0),
+                            "min_wafer_clearance_nm": om.get("min_wafer_clearance_nm"),
+                            "metrics_source": "native_slitho" if item["engine_mode"] == "slitho" else "local_optical",
                             "mrc_shots": om["mrc_shots"],
                             "total_evals": res["total_evals"],
                             "runtime_sec": res["total_sec"],

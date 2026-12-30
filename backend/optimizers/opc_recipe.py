@@ -7,6 +7,7 @@ the local Fourier optical engine.
 
 from __future__ import annotations
 
+from bisect import bisect_right
 import math
 from dataclasses import dataclass, asdict
 from typing import Dict, List, Optional, Tuple
@@ -116,8 +117,85 @@ def _max_safe_bias_for_pair(
     return max(0.0, 0.5 * s)
 
 
-def _group_main_rects(pos_rects: List[RectFeature]) -> Tuple[List[int], Dict[Tuple[int, int], float], float]:
-    """Partition positive main target rectangles into electrical connectivity nets (8-touching BFS).
+def _choose_sweep_axis(boxes: List[Tuple[float, float, float, float]]) -> Tuple[int, int, int, int]:
+    """Choose X or Y sweep axis with smaller normalized box extent for tight interval pruning."""
+    n = len(boxes)
+    if n <= 1:
+        return (0, 2, 1, 3)
+    min_x = min(b[0] for b in boxes)
+    max_x = max(b[2] for b in boxes)
+    min_y = min(b[1] for b in boxes)
+    max_y = max(b[3] for b in boxes)
+    span_x = max(max_x - min_x, 1.0)
+    span_y = max(max_y - min_y, 1.0)
+    mean_wx = sum(b[2] - b[0] for b in boxes) / (n * span_x)
+    mean_wy = sum(b[3] - b[1] for b in boxes) / (n * span_y)
+    return (0, 2, 1, 3) if mean_wx <= mean_wy else (1, 3, 0, 2)
+
+
+class _SpatialBoxGrid:
+    """Exact 2D uniform spatial hash index for O(1)-amortized axis-aligned box proximity queries."""
+
+    __slots__ = ("inv_cell", "cells", "entries")
+
+    def __init__(self, cell_size: float):
+        self.inv_cell = 1.0 / max(float(cell_size), 1.0)
+        self.cells: Dict[Tuple[int, int], List[int]] = {}
+        self.entries: List[Tuple[int, Tuple[float, float, float, float]]] = []
+
+    def add(self, gid: int, box: Tuple[float, float, float, float]) -> int:
+        idx = len(self.entries)
+        self.entries.append((gid, box))
+        inv = self.inv_cell
+        ix0 = math.floor(box[0] * inv)
+        iy0 = math.floor(box[1] * inv)
+        ix1 = math.floor(box[2] * inv)
+        iy1 = math.floor(box[3] * inv)
+        cells = self.cells
+        for ix in range(ix0, ix1 + 1):
+            for iy in range(iy0, iy1 + 1):
+                key = (ix, iy)
+                bucket = cells.get(key)
+                if bucket is None:
+                    cells[key] = [idx]
+                else:
+                    bucket.append(idx)
+        return idx
+
+    def query_indices(self, box: Tuple[float, float, float, float], radius: float) -> List[int]:
+        """Return sorted original indices of all boxes within `radius` of `box` (exact superset)."""
+        if not self.entries:
+            return []
+        inv = self.inv_cell
+        ix0 = math.floor((box[0] - radius) * inv)
+        iy0 = math.floor((box[1] - radius) * inv)
+        ix1 = math.floor((box[2] + radius) * inv)
+        iy1 = math.floor((box[3] + radius) * inv)
+        cells = self.cells
+        if ix0 == ix1 and iy0 == iy1:
+            bucket = cells.get((ix0, iy0))
+            return list(bucket) if bucket else []
+        seen = set()
+        for ix in range(ix0, ix1 + 1):
+            for iy in range(iy0, iy1 + 1):
+                bucket = cells.get((ix, iy))
+                if bucket:
+                    seen.update(bucket)
+        if len(seen) <= 1:
+            return list(seen)
+        return sorted(seen)
+
+
+def _group_main_rects(
+    pos_rects: List[RectFeature],
+    max_gap: Optional[float] = None,
+) -> Tuple[List[int], Dict[Tuple[int, int], float], float]:
+    """Partition positive main target rectangles into electrical connectivity nets (8-touching sweep + DSU).
+
+    Uses O(M log M) sorted sweep-line pruning instead of O(M^2) brute-force scanning while preserving
+    100% exact Euclidean connectivity and inter-net gap geometry.
+    When `max_gap` is given, only pairs within `max_gap` are recorded in `pair_gap` (sufficient whenever
+    MRC clamps `req_space <= max_req_space` with `max_gap >= 1.25 * max_req_space`).
 
     Returns (group_id_per_rect, pair_min_gap_nm, global_min_inter_gap_nm).
     """
@@ -125,37 +203,137 @@ def _group_main_rects(pos_rects: List[RectFeature]) -> Tuple[List[int], Dict[Tup
     if n == 0:
         return [], {}, 1e9
     boxes = [_rect_box(r) for r in pos_rects]
-    groups = [-1] * n
+    if n == 1:
+        return [0], {}, 1e9
+
+    lo_i, hi_i, olo_i, ohi_i = _choose_sweep_axis(boxes)
+    order = sorted(range(n), key=lambda idx: boxes[idx][lo_i])
+
+    # 1. Exact 8-touching connectivity (Euclidean gap <= 1.0 nm) via sweep-line + Disjoint Set Union
+    parent = list(range(n))
+
+    def _find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for a_idx in range(n):
+        i = order[a_idx]
+        bi = boxes[i]
+        a_hi = bi[hi_i]
+        a_olo = bi[olo_i]
+        a_ohi = bi[ohi_i]
+        lim = a_hi + 1.0
+        for b_idx in range(a_idx + 1, n):
+            j = order[b_idx]
+            bj = boxes[j]
+            b_lo = bj[lo_i]
+            if b_lo > lim:
+                break
+            b_olo = bj[olo_i]
+            b_ohi = bj[ohi_i]
+            if b_olo > a_ohi + 1.0 or a_olo > b_ohi + 1.0:
+                continue
+            g1 = b_lo - a_hi if b_lo > a_hi else 0.0
+            g2 = (b_olo - a_ohi) if b_olo > a_ohi else ((a_olo - b_ohi) if a_olo > b_ohi else 0.0)
+            if g1 * g1 + g2 * g2 <= 1.0:
+                ri = _find(i)
+                rj = _find(j)
+                if ri != rj:
+                    parent[rj] = ri
+
+    # Relabel DSU roots in ascending index order (matches original BFS group IDs 0..G-1)
+    root_map: Dict[int, int] = {}
+    groups = [0] * n
     gid = 0
     for i in range(n):
-        if groups[i] != -1:
-            continue
-        queue = [i]
-        groups[i] = gid
-        while queue:
-            u = queue.pop()
-            bu = boxes[u]
-            for v in range(n):
-                if groups[v] != -1:
-                    continue
-                if _box_gap(bu, boxes[v]) <= 1.0:
-                    groups[v] = gid
-                    queue.append(v)
-        gid += 1
+        r = _find(i)
+        mg = root_map.get(r)
+        if mg is None:
+            mg = gid
+            root_map[r] = mg
+            gid += 1
+        groups[i] = mg
 
+    if gid <= 1:
+        return groups, {}, 1e9
+
+    # 2. Inter-net pairwise minimum Euclidean gaps
     pair_gap: Dict[Tuple[int, int], float] = {}
     global_min_gap = 1e9
-    for i in range(n):
-        for j in range(i + 1, n):
-            gi, gj = groups[i], groups[j]
-            if gi == gj:
-                continue
-            d = _box_gap(boxes[i], boxes[j])
-            key = (min(gi, gj), max(gi, gj))
-            if d < pair_gap.get(key, 1e9):
-                pair_gap[key] = d
-            if d < global_min_gap:
-                global_min_gap = d
+
+    if max_gap is not None:
+        cutoff = float(max_gap)
+        for a_idx in range(n):
+            i = order[a_idx]
+            bi = boxes[i]
+            gi = groups[i]
+            a_hi = bi[hi_i]
+            a_olo = bi[olo_i]
+            a_ohi = bi[ohi_i]
+            lim = a_hi + cutoff
+            for b_idx in range(a_idx + 1, n):
+                j = order[b_idx]
+                bj = boxes[j]
+                b_lo = bj[lo_i]
+                if b_lo > lim:
+                    break
+                gj = groups[j]
+                if gi == gj:
+                    continue
+                b_olo = bj[olo_i]
+                b_ohi = bj[ohi_i]
+                if b_olo > a_ohi + cutoff or a_olo > b_ohi + cutoff:
+                    continue
+                g1 = b_lo - a_hi if b_lo > a_hi else 0.0
+                g2 = (b_olo - a_ohi) if b_olo > a_ohi else ((a_olo - b_ohi) if a_olo > b_ohi else 0.0)
+                d = math.hypot(g1, g2)
+                if d <= cutoff:
+                    key = (gi, gj) if gi < gj else (gj, gi)
+                    prev = pair_gap.get(key)
+                    if prev is None or d < prev:
+                        pair_gap[key] = d
+                    if d < global_min_gap:
+                        global_min_gap = d
+        return groups, pair_gap, global_min_gap
+
+    # Full pairwise inter-net gaps (backward-compatible API when max_gap is None)
+    if n <= 32:
+        for i in range(n):
+            bi = boxes[i]
+            gi = groups[i]
+            for j in range(i + 1, n):
+                gj = groups[j]
+                if gi == gj:
+                    continue
+                d = _box_gap(bi, boxes[j])
+                key = (gi, gj) if gi < gj else (gj, gi)
+                prev = pair_gap.get(key)
+                if prev is None or d < prev:
+                    pair_gap[key] = d
+                if d < global_min_gap:
+                    global_min_gap = d
+    else:
+        arr = np.asarray(boxes, dtype=np.float64)
+        gx = np.maximum(0.0, np.maximum(arr[:, None, 0] - arr[None, :, 2], arr[None, :, 0] - arr[:, None, 2]))
+        gy = np.maximum(0.0, np.maximum(arr[:, None, 1] - arr[None, :, 3], arr[None, :, 1] - arr[:, None, 3]))
+        dist = np.hypot(gx, gy)
+        grp_arr = np.asarray(groups, dtype=np.int32)
+        diff_mask = grp_arr[:, None] != grp_arr[None, :]
+        tri = np.triu(diff_mask, k=1)
+        ii, jj = np.nonzero(tri)
+        if ii.size > 0:
+            ds = dist[ii, jj]
+            global_min_gap = float(np.min(ds))
+            for idx_k in range(ii.size):
+                gi = groups[int(ii[idx_k])]
+                gj = groups[int(jj[idx_k])]
+                d = float(ds[idx_k])
+                key = (gi, gj) if gi < gj else (gj, gi)
+                prev = pair_gap.get(key)
+                if prev is None or d < prev:
+                    pair_gap[key] = d
     return groups, pair_gap, global_min_gap
 
 
@@ -223,55 +401,186 @@ def apply_opc_recipe(layout: LayoutSpec, recipe: OPCRecipe, enforce_mrc: bool = 
     rects: List[RectFeature] = []
     pos_targets = [r for r in layout.rects if r.polarity > 0]
     pos_boxes = [_rect_box(r) for r in pos_targets]
-    groups, pair_gap, global_min_gap = _group_main_rects(pos_targets)
+    n_pos = len(pos_boxes)
 
     rayleigh_nm = 0.5 * float(layout.wavelength_nm) / max(float(layout.na), 0.05)
+    max_req_space = max(28.0, 0.65 * rayleigh_nm)
+    sraf_clear = max(28.0, 0.55 * rayleigh_nm)
+
+    # Pairs with gap > 1.25 * max_req_space satisfy pgap * 0.80 > max_req_space, so req_space clamps to max_req_space.
+    groups, pair_gap, _ = _group_main_rects(pos_targets, max_gap=1.25 * max_req_space + 1e-6)
+    num_groups = (max(groups) + 1) if groups else 0
+    has_multi_nets = num_groups >= 2
+
+    def _req_space(g1: int, g2: int) -> float:
+        key = (g1, g2) if g1 < g2 else (g2, g1)
+        pgap = pair_gap.get(key)
+        return min(pgap * 0.80, max_req_space) if pgap is not None else max_req_space
+
+    lo_i, hi_i, olo_i, ohi_i = _choose_sweep_axis(pos_boxes)
+    order = sorted(range(n_pos), key=lambda idx: pos_boxes[idx][lo_i]) if n_pos > 0 else []
 
     # MRC Rule 1: Cap positive uniform bias so distinct electrical nets keep exact Euclidean chrome-to-chrome spacing
-    # (solves both axis-aligned and diagonal corner-to-corner shrinkage exactly!)
+    # (solves both axis-aligned and diagonal corner-to-corner shrinkage exactly via O(M log M) sweep-line pruning!)
     bias = recipe.edge_bias_nm
-    if enforce_mrc and global_min_gap < 1e8 and bias > 0.0:
+    if enforce_mrc and has_multi_nets and bias > 0.0:
         max_safe_bias = bias
-        for i in range(len(pos_boxes)):
-            for j in range(i + 1, len(pos_boxes)):
-                gi, gj = groups[i], groups[j]
+        for a_idx in range(n_pos):
+            i = order[a_idx]
+            bi = pos_boxes[i]
+            gi = groups[i]
+            a_hi = bi[hi_i]
+            a_olo = bi[olo_i]
+            a_ohi = bi[ohi_i]
+            reach = max_req_space + 2.0 * max_safe_bias
+            lim = a_hi + reach
+            for b_idx in range(a_idx + 1, n_pos):
+                j = order[b_idx]
+                bj = pos_boxes[j]
+                if bj[lo_i] > lim:
+                    break
+                gj = groups[j]
                 if gi == gj:
                     continue
-                pgap = pair_gap.get((min(gi, gj), max(gi, gj)), global_min_gap)
-                req_space = min(pgap * 0.80, max(28.0, 0.65 * rayleigh_nm))
-                b_lim = _max_safe_bias_for_pair(pos_boxes[i], pos_boxes[j], req_space)
+                if bj[olo_i] > a_ohi + reach or a_olo > bj[ohi_i] + reach:
+                    continue
+                b_lim = _max_safe_bias_for_pair(bi, bj, _req_space(gi, gj))
                 if b_lim < max_safe_bias:
                     max_safe_bias = b_lim
+                    reach = max_req_space + 2.0 * max_safe_bias
+                    lim = a_hi + reach
+                    if max_safe_bias <= 0.0:
+                        break
+            if max_safe_bias <= 0.0:
+                break
         bias = min(bias, round(max_safe_bias, 2))
 
     # 1. Biased main features (24 nm floor for DUV/193i; min(24 nm, target CD) preserves sub-24 nm EUV features at bias=0)
-    main_pos_entries: List[Tuple[int, Tuple[float, float, float, float]]] = []
+    has_serifs = recipe.serif_size_nm >= 12.0 and bool(layout.outer_corners)
+    has_hammers = (recipe.hammerhead_ext_nm >= 8.0 or recipe.hammerhead_flare_nm >= 10.0) and bool(layout.line_ends)
+    has_srafs = recipe.sraf_width_nm >= 12.0 and bool(layout.sraf_slots)
+    has_any_assists = has_serifs or has_hammers or has_srafs
+
+    main_entries: List[Tuple[int, Tuple[float, float, float, float]]] = []
+    main_by_group: Dict[int, List[Tuple[float, float, float, float]]] = {}
     pos_i = 0
     for idx, r in enumerate(layout.rects):
-        w = max(min(24.0, r.width), r.width + 2.0 * bias)
-        h = max(min(24.0, r.height), r.height + 2.0 * bias)
+        w = round(max(min(24.0, r.width), r.width + 2.0 * bias), 2)
+        h = round(max(min(24.0, r.height), r.height + 2.0 * bias), 2)
         feat = RectFeature(
             name=f"main{idx}",
             cx=r.cx,
             cy=r.cy,
-            width=round(w, 2),
-            height=round(h, 2),
+            width=w,
+            height=h,
             polarity=r.polarity,
             role="main",
         )
         rects.append(feat)
         if r.polarity > 0:
-            main_pos_entries.append((groups[pos_i], _rect_box(feat)))
+            if has_any_assists and enforce_mrc:
+                gid_i = groups[pos_i]
+                hw = 0.5 * w
+                hh = 0.5 * h
+                fbox = (r.cx - hw, r.cy - hh, r.cx + hw, r.cy + hh)
+                main_entries.append((gid_i, fbox))
+                if has_multi_nets:
+                    main_by_group.setdefault(gid_i, []).append(fbox)
             pos_i += 1
 
-    def _owner_group(px: float, py: float) -> int:
-        if not pos_boxes:
-            return -1
-        pbox = (px, py, px, py)
-        best_i = min(range(len(pos_boxes)), key=lambda i_: _box_gap(pbox, pos_boxes[i_]))
-        return groups[best_i]
-
+    # Build lightweight sorted-interval index on biased main boxes (zero grid-cell allocation overhead!)
+    # and dynamic assist grid ONLY when assists/SRAFs are actually active.
+    main_order: List[int] = []
+    main_sorted_lo: List[float] = []
+    main_prefix_max_hi: List[float] = []
+    assist_grid: Optional[_SpatialBoxGrid] = None
     placed_assists: List[Tuple[int, Tuple[float, float, float, float]]] = []
+
+    if has_any_assists and enforce_mrc and main_entries:
+        main_order = sorted(range(len(main_entries)), key=lambda idx: main_entries[idx][1][lo_i])
+        main_sorted_lo = [main_entries[idx][1][lo_i] for idx in main_order]
+        cur_mhi = -1e18
+        for idx in main_order:
+            hv = main_entries[idx][1][hi_i]
+            if hv > cur_mhi:
+                cur_mhi = hv
+            main_prefix_max_hi.append(cur_mhi)
+        if len(layout.outer_corners) + len(layout.line_ends) > 24:
+            span_x = max(b[2] for b in pos_boxes) - min(b[0] for b in pos_boxes)
+            span_y = max(b[3] for b in pos_boxes) - min(b[1] for b in pos_boxes)
+            cell_size = max(128.0, 2.0 * max(max_req_space, sraf_clear), max(span_x, span_y, 1.0) / 20.0)
+            assist_grid = _SpatialBoxGrid(cell_size)
+
+    def _query_main_indices(qbox: Tuple[float, float, float, float], radius: float) -> List[int]:
+        """Return sorted original indices of biased main boxes within `radius` of `qbox` along both axes."""
+        if not main_order:
+            return []
+        q_lo = qbox[lo_i] - radius
+        q_hi = qbox[hi_i] + radius
+        q_olo = qbox[olo_i] - radius
+        q_ohi = qbox[ohi_i] + radius
+        end_pos = bisect_right(main_sorted_lo, q_hi)
+        hits: List[int] = []
+        k = end_pos - 1
+        while k >= 0:
+            if main_prefix_max_hi[k] < q_lo:
+                break
+            orig_i = main_order[k]
+            b = main_entries[orig_i][1]
+            if b[hi_i] >= q_lo and b[ohi_i] >= q_olo and b[olo_i] <= q_ohi:
+                hits.append(orig_i)
+            k -= 1
+        if len(hits) > 1:
+            hits.sort()
+        return hits
+
+    # Sorted-axis + prefix-max index for exact O(log M) _owner_group lookup (built only when serifs/hammerheads exist)
+    sorted_lo: List[float] = []
+    prefix_max_hi: List[float] = []
+    if (has_serifs or has_hammers) and n_pos > 0:
+        sorted_lo = [pos_boxes[i][lo_i] for i in order]
+        cur_max_hi = -1e18
+        for i in order:
+            hi_v = pos_boxes[i][hi_i]
+            if hi_v > cur_max_hi:
+                cur_max_hi = hi_v
+            prefix_max_hi.append(cur_max_hi)
+
+    def _owner_group(px: float, py: float) -> int:
+        if n_pos == 0:
+            return -1
+        p_main = px if lo_i == 0 else py
+        pos = bisect_right(sorted_lo, p_main)
+        best_d = 1e18
+        best_i = 0
+        k = pos - 1
+        while k >= 0:
+            if prefix_max_hi[k] < p_main - best_d - 1e-12:
+                break
+            orig_i = order[k]
+            b = pos_boxes[orig_i]
+            if b[hi_i] >= p_main - best_d - 1e-12:
+                gx = (b[0] - px) if px < b[0] else ((px - b[2]) if px > b[2] else 0.0)
+                gy = (b[1] - py) if py < b[1] else ((py - b[3]) if py > b[3] else 0.0)
+                d = math.hypot(gx, gy)
+                if d < best_d - 1e-12 or (abs(d - best_d) <= 1e-12 and orig_i < best_i):
+                    best_d = d
+                    best_i = orig_i
+            k -= 1
+        k = pos
+        while k < n_pos:
+            if sorted_lo[k] > p_main + best_d + 1e-12:
+                break
+            orig_i = order[k]
+            b = pos_boxes[orig_i]
+            gx = (b[0] - px) if px < b[0] else ((px - b[2]) if px > b[2] else 0.0)
+            gy = (b[1] - py) if py < b[1] else ((py - b[3]) if py > b[3] else 0.0)
+            d = math.hypot(gx, gy)
+            if d < best_d - 1e-12 or (abs(d - best_d) <= 1e-12 and orig_i < best_i):
+                best_d = d
+                best_i = orig_i
+            k += 1
+        return groups[best_i]
 
     def _mrc_safe_assist(
         cx: float, cy: float, w: float, h: float,
@@ -280,34 +589,48 @@ def apply_opc_recipe(layout: LayoutSpec, recipe: OPCRecipe, enforce_mrc: bool = 
         box: Optional[Tuple[float, float, float, float]] = (
             cx - 0.5 * w, cy - 0.5 * h, cx + 0.5 * w, cy + 0.5 * h
         )
-        if not enforce_mrc or owner_gid < 0 or global_min_gap >= 1e8:
+        if not enforce_mrc or owner_gid < 0 or not has_multi_nets:
             return box
-        # Check clearance against all biased main features of OTHER electrical nets
-        for other_gid, obox in main_pos_entries:
-            if other_gid == owner_gid or box is None:
+        query_radius = max_req_space + 1e-4
+        # Check clearance against biased main features of OTHER electrical nets (in exact index order)
+        for m_idx in _query_main_indices(box, query_radius):
+            other_gid, obox = main_entries[m_idx]
+            if other_gid == owner_gid:
                 continue
-            pgap = pair_gap.get((min(owner_gid, other_gid), max(owner_gid, other_gid)), global_min_gap)
-            req_space = min(pgap * 0.80, max(28.0, 0.65 * rayleigh_nm))
-            box = _clip_box_away_from_obstacle(box, obox, req_space, anchor_x, anchor_y)
+            box = _clip_box_away_from_obstacle(box, obox, _req_space(owner_gid, other_gid), anchor_x, anchor_y)
+            if box is None:
+                return None
         # Check clearance against already-placed assist features of OTHER electrical nets (no serif-to-serif kiss!)
-        for other_gid, abox in placed_assists:
-            if other_gid == owner_gid or box is None:
-                continue
-            pgap = pair_gap.get((min(owner_gid, other_gid), max(owner_gid, other_gid)), global_min_gap)
-            req_space = min(pgap * 0.80, max(28.0, 0.65 * rayleigh_nm))
-            box = _clip_box_away_from_obstacle(box, abox, req_space, anchor_x, anchor_y)
+        if assist_grid is not None:
+            assist_entries = assist_grid.entries
+            for a_idx in assist_grid.query_indices(box, query_radius):
+                other_gid, abox = assist_entries[a_idx]
+                if other_gid == owner_gid:
+                    continue
+                box = _clip_box_away_from_obstacle(box, abox, _req_space(owner_gid, other_gid), anchor_x, anchor_y)
+                if box is None:
+                    return None
+        else:
+            for other_gid, abox in placed_assists:
+                if other_gid == owner_gid:
+                    continue
+                if (
+                    abox[0] > box[2] + query_radius or box[0] > abox[2] + query_radius
+                    or abox[1] > box[3] + query_radius or box[1] > abox[3] + query_radius
+                ):
+                    continue
+                box = _clip_box_away_from_obstacle(box, abox, _req_space(owner_gid, other_gid), anchor_x, anchor_y)
+                if box is None:
+                    return None
         # MRC Rule 2b (Parent Attachment): serifs & hammerheads MUST remain physically connected to their own
         # parent main net (never detach into floating chrome islands that could print as rogue defects!)
-        if box is not None:
-            touches_owner = any(
-                _box_gap(box, obox) <= 0.5 for og, obox in main_pos_entries if og == owner_gid
-            )
-            if not touches_owner:
-                return None
+        owner_boxes = main_by_group.get(owner_gid, ())
+        if not any(_box_gap(box, obox) <= 0.5 for obox in owner_boxes):
+            return None
         return box
 
     # 2. Outer corner serifs (compensate corner rounding; MRC-clipped away from neighboring nets)
-    if recipe.serif_size_nm >= 12.0 and layout.outer_corners:
+    if has_serifs:
         s = recipe.serif_size_nm
         off = recipe.serif_offset_nm
         for idx, (cx, cy, sx, sy) in enumerate(layout.outer_corners):
@@ -327,10 +650,14 @@ def apply_opc_recipe(layout: LayoutSpec, recipe: OPCRecipe, enforce_mrc: bool = 
                 polarity=1,
                 role="serif",
             ))
-            placed_assists.append((ogid, safe_box))
+            if enforce_mrc:
+                if assist_grid is not None:
+                    assist_grid.add(ogid, safe_box)
+                else:
+                    placed_assists.append((ogid, safe_box))
 
     # 3. Line-end hammerheads (compensate line-end pullback; MRC-clipped away from neighboring nets)
-    if (recipe.hammerhead_ext_nm >= 8.0 or recipe.hammerhead_flare_nm >= 10.0) and layout.line_ends:
+    if has_hammers:
         ext = max(0.0, recipe.hammerhead_ext_nm)
         flare = recipe.hammerhead_flare_nm
         for idx, (ex, ey, direction, span_w) in enumerate(layout.line_ends):
@@ -358,15 +685,19 @@ def apply_opc_recipe(layout: LayoutSpec, recipe: OPCRecipe, enforce_mrc: bool = 
                 polarity=1,
                 role="hammerhead",
             ))
-            placed_assists.append((ogid, safe_box))
+            if enforce_mrc:
+                if assist_grid is not None:
+                    assist_grid.add(ogid, safe_box)
+                else:
+                    placed_assists.append((ogid, safe_box))
 
     # 4. Sub-resolution Assist Features (SRAFs / scattering bars -> reduce PVBand!)
     # MRC Rule 3: Cap SRAF width <= 0.58 * Rayleigh half-pitch (prevents false SRAF printing!)
     # and maintain >= max(28nm, 0.55 * Rayleigh) clearance from all main & serif chrome.
-    if recipe.sraf_width_nm >= 12.0 and layout.sraf_slots:
+    if has_srafs:
         sw = min(recipe.sraf_width_nm, max(24.0, 0.58 * rayleigh_nm)) if enforce_mrc else recipe.sraf_width_nm
         shift = recipe.sraf_shift_nm
-        sraf_clear = max(28.0, 0.55 * rayleigh_nm)
+        sraf_query_r = sraf_clear + 1e-4
         for idx, (sx, sy, slot_w, slot_h) in enumerate(layout.sraf_slots):
             if slot_h >= slot_w:
                 sign_x = 1.0 if sx >= 0 else -1.0
@@ -374,14 +705,24 @@ def apply_opc_recipe(layout: LayoutSpec, recipe: OPCRecipe, enforce_mrc: bool = 
             else:
                 sign_y = 1.0 if sy >= 0 else -1.0
                 scx, scy, cw, ch = sx, sy + sign_y * shift, slot_w, sw
-            sbox: Optional[Tuple[float, float, float, float]] = (
+            sbox: Tuple[float, float, float, float] = (
                 scx - 0.5 * cw, scy - 0.5 * ch, scx + 0.5 * cw, scy + 0.5 * ch
             )
             if enforce_mrc:
                 # Reject SRAF if it intrudes within sraf_clear of ANY main or assist polygon
-                too_close = any(_box_gap(sbox, ob) < sraf_clear for _, ob in main_pos_entries) or any(
-                    _box_gap(sbox, ab) < sraf_clear for _, ab in placed_assists
+                too_close = any(
+                    _box_gap(sbox, main_entries[m_idx][1]) < sraf_clear
+                    for m_idx in _query_main_indices(sbox, sraf_query_r)
                 )
+                if not too_close:
+                    if assist_grid is not None:
+                        assist_entries = assist_grid.entries
+                        too_close = any(
+                            _box_gap(sbox, assist_entries[a_idx][1]) < sraf_clear
+                            for a_idx in assist_grid.query_indices(sbox, sraf_query_r)
+                        )
+                    else:
+                        too_close = any(_box_gap(sbox, ab) < sraf_clear for _, ab in placed_assists)
                 if too_close:
                     continue
             rects.append(RectFeature(

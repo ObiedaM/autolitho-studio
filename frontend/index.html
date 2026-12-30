@@ -21,7 +21,7 @@
           <path d="M9 3v18M15 3v18M3 9h18M3 15h18"></path>
         </svg>
         <span class="wm-title">AutoLitho Studio</span>
-        <button id="btnVerCheck" class="wm-ver wm-ver-btn" type="button" title="Click to check GitHub for AutoLitho Studio updates">6.5.0</button>
+        <button id="btnVerCheck" class="wm-ver wm-ver-btn" type="button" title="Click to check GitHub for AutoLitho Studio updates">6.6.0</button>
       </div>
       <div class="v-sep"></div>
       <div class="seg-group" role="group" aria-label="Workspace Complexity">
@@ -525,6 +525,26 @@
           </div>
         </div>
 
+        <div id="overnightServerBar" class="server-sync-bar" style="margin-bottom:12px;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="mono muted-xs" style="text-transform:uppercase;letter-spacing:0.04em;">Campus Server</span>
+            <span id="batchSyncBadge" class="sync-badge sync-muted mono">Server Sync: Offline</span>
+            <span id="batchParityBadge" class="sync-badge sync-muted mono hidden">—</span>
+            <button id="btnBatchSyncNow" class="btn btn-subtle btn-xs" type="button" title="Delta-sync AutoLitho v6.6 core &amp; workers to campus Linux server via SHA-256">Sync &amp; Upgrade Server</button>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <label class="check-row" style="margin:0;" title="Automatically download completed campus server batches whenever you reconnect on campus Wi-Fi">
+              <input id="chkAutoPullCompleted" type="checkbox" checked />
+              <span>Auto-pull completed on reconnect</span>
+            </label>
+          </div>
+        </div>
+
+        <div id="unpulledBanner" class="unpulled-banner hidden" style="margin-bottom:12px;">
+          <span id="unpulledBannerText" class="mono">Completed campus server batches detected!</span>
+          <button id="btnPullAllCompleted" class="btn btn-primary btn-xs" type="button">Pull All Completed Now</button>
+        </div>
+
         <div class="batch-grid">
           <section class="card">
             <div class="card-head">
@@ -547,9 +567,10 @@
             </div>
 
             <div style="margin-top:10px;">
-              <div class="card-head" style="margin-bottom:6px;">
+              <div class="card-head" style="margin-bottom:6px;flex-wrap:wrap;">
                 <span class="field-lbl" style="margin:0;">Masks in Queue (<span id="batchSelCount" class="mono">0</span> selected)</span>
                 <div class="btn-row" style="gap:6px;">
+                  <button type="button" id="btnBatchCleanQueue" class="text-btn" style="color:#86efac;" title="Remove duplicate layouts (e.g. multiple gcd_45nm copies) and 0-shape / non-clip masks from selection">Clean Queue</button>
                   <button type="button" id="btnBatchSelBuiltins" class="text-btn">Built-ins</button>
                   <button type="button" id="btnBatchSelIccad" class="text-btn">+10 ICCAD</button>
                   <button type="button" id="btnBatchSelAll" class="text-btn">All</button>
@@ -560,9 +581,10 @@
             </div>
 
             <div style="margin-top:10px;">
-              <label class="field-lbl">Solvers to Run Per Mask</label>
+              <label class="field-lbl">Solvers to Run Per Mask (Multi-Algorithm Matrix)</label>
               <div class="compact-checks">
                 <label class="check-row" style="margin:0;"><input type="checkbox" class="batch-solver-chk" value="agentic_opc" checked /><span>Agentic OPC</span></label>
+                <label class="check-row" style="margin:0;"><input type="checkbox" class="batch-solver-chk" value="adaptive_opc" /><span>Adaptive OPC</span></label>
                 <label class="check-row" style="margin:0;"><input type="checkbox" class="batch-solver-chk" value="smo_gwo" /><span>Joint SMO (Source+Mask)</span></label>
                 <label class="check-row" style="margin:0;"><input type="checkbox" class="batch-solver-chk" value="gwo_opc" /><span>Mirjalili GWO</span></label>
                 <label class="check-row" style="margin:0;"><input type="checkbox" class="batch-solver-chk" value="gradient_ilt" /><span>Gradient ILT</span></label>
@@ -580,6 +602,13 @@
                 </select>
               </div>
               <div>
+                <label class="field-lbl" for="batchEvalCornersMode">Process Window Mode (S-Litho)</label>
+                <select id="batchEvalCornersMode" class="input" title="Choose full 3-corner focus/dose PVBand every wave, or faster nominal waves with mandatory final 3-corner S-Litho signoff">
+                  <option value="full_3corner" selected>Full 3-Corner PVBand (Recommended)</option>
+                  <option value="fast_nominal">Fast Nominal + Final 3-Corner</option>
+                </select>
+              </div>
+              <div>
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
                   <label class="field-lbl" style="margin:0;">Iterations / Mask (1 – 5000)</label>
                   <button type="button" id="btnSuggestBatchIters" class="text-btn mono" style="font-size:10.5px;color:#fcd34d;" title="Click to apply recommended iteration sweet spot for current mode &amp; solvers">★ Use 60</button>
@@ -590,18 +619,92 @@
               <div>
                 <label class="field-lbl">Max Time Budget (Hours)</label>
                 <input id="batchHoursInput" class="input mono" type="number" step="0.5" min="0.1" max="48" value="8" />
-              </div>
-              <div style="display:flex;flex-direction:column;justify-content:flex-end;gap:4px;">
-                <label class="check-row" style="margin:0;">
-                  <input id="batchUsePlaybook" type="checkbox" checked />
-                  <span>Learn playbook across masks</span>
-                </label>
-                <label class="check-row" style="margin:0;" title="Each mask automatically gets its own optimal Wavelength, NA &amp; Illumination (Rayleigh + Orientation)">
-                  <input id="batchAutoExposure" type="checkbox" checked />
-                  <span>Auto-Match Exposure per mask</span>
-                </label>
+                <div style="display:flex;flex-direction:column;gap:4px;margin-top:6px;">
+                  <label class="check-row" style="margin:0;">
+                    <input id="batchUsePlaybook" type="checkbox" checked />
+                    <span>Learn playbook across masks</span>
+                  </label>
+                  <label class="check-row" style="margin:0;" title="Each mask automatically gets its own optimal Wavelength, NA &amp; Illumination (Rayleigh + Orientation)">
+                    <input id="batchAutoExposure" type="checkbox" checked />
+                    <span>Auto-Match Exposure per mask</span>
+                  </label>
+                </div>
               </div>
             </div>
+
+            <details id="batchNotifyDetails" class="notify-details" style="margin-top:10px;">
+              <summary class="card-head summary-head">
+                <span class="field-lbl" style="margin:0;color:var(--text);">Home Delivery Notification (Optional · Detached Server)</span>
+                <span class="mono muted-xs">RAM-only ▾</span>
+              </summary>
+              <div style="margin-top:8px;">
+                <label class="field-lbl" for="notifyChannel">Notification Channel</label>
+                <select id="notifyChannel" class="input">
+                  <option value="none" selected>Disabled (No outbound alerts)</option>
+                  <option value="discord_webhook">Discord Webhook (HTTPS + CSV)</option>
+                  <option value="ntfy">ntfy.sh Push Notification (HTTPS)</option>
+                  <option value="telegram">Telegram Bot (Bot Token + Chat ID)</option>
+                  <option value="webhook_json">Generic HTTPS JSON Webhook</option>
+                  <option value="smtp">Email via SMTP (TLS/SSL)</option>
+                </select>
+
+                <div id="notifyFieldsDiscord" class="notify-group hidden" style="margin-top:8px;">
+                  <label class="field-lbl" for="notifyDiscordUrl">Discord Webhook URL (https://discord.com/api/webhooks/…)</label>
+                  <input id="notifyDiscordUrl" class="input mono" type="password" autocomplete="off" placeholder="https://discord.com/api/webhooks/..." />
+                </div>
+
+                <div id="notifyFieldsNtfy" class="notify-group hidden" style="margin-top:8px;">
+                  <div class="form-grid-2">
+                    <div>
+                      <label class="field-lbl" for="notifyNtfyTopic">ntfy Topic Name</label>
+                      <input id="notifyNtfyTopic" class="input mono" type="text" autocomplete="off" placeholder="my_autolitho_runs" />
+                    </div>
+                    <div>
+                      <label class="field-lbl" for="notifyNtfyToken">Bearer Token (Optional)</label>
+                      <input id="notifyNtfyToken" class="input mono" type="password" autocomplete="off" placeholder="Optional tk_..." />
+                    </div>
+                  </div>
+                  <label class="field-lbl" style="margin-top:6px;" for="notifyNtfyUrl">Or Custom ntfy HTTPS URL (Optional)</label>
+                  <input id="notifyNtfyUrl" class="input mono" type="text" autocomplete="off" placeholder="https://ntfy.example.com/topic" />
+                </div>
+
+                <div id="notifyFieldsTelegram" class="notify-group hidden" style="margin-top:8px;">
+                  <div class="form-grid-2">
+                    <div>
+                      <label class="field-lbl" for="notifyTgToken">Bot Token</label>
+                      <input id="notifyTgToken" class="input mono" type="password" autocomplete="off" placeholder="123456:ABC-..." />
+                    </div>
+                    <div>
+                      <label class="field-lbl" for="notifyTgChatId">Chat ID</label>
+                      <input id="notifyTgChatId" class="input mono" type="text" autocomplete="off" placeholder="e.g. 123456789" />
+                    </div>
+                  </div>
+                </div>
+
+                <div id="notifyFieldsWebhook" class="notify-group hidden" style="margin-top:8px;">
+                  <label class="field-lbl" for="notifyWebhookUrl">HTTPS Webhook URL (https:// only)</label>
+                  <input id="notifyWebhookUrl" class="input mono" type="password" autocomplete="off" placeholder="https://hooks.example.com/..." />
+                  <label class="field-lbl" style="margin-top:6px;" for="notifyWebhookToken">Bearer Token (Optional)</label>
+                  <input id="notifyWebhookToken" class="input mono" type="password" autocomplete="off" placeholder="Optional bearer token" />
+                </div>
+
+                <div id="notifyFieldsSmtp" class="notify-group hidden" style="margin-top:8px;">
+                  <div class="form-grid-2">
+                    <div><label class="field-lbl" for="notifySmtpHost">SMTP Host</label><input id="notifySmtpHost" class="input mono" type="text" autocomplete="off" placeholder="smtp.example.com" /></div>
+                    <div><label class="field-lbl" for="notifySmtpPort">SMTP Port</label><input id="notifySmtpPort" class="input mono" type="number" value="587" min="1" max="65535" /></div>
+                    <div><label class="field-lbl" for="notifySmtpUser">SMTP Username</label><input id="notifySmtpUser" class="input mono" type="text" autocomplete="off" placeholder="you@example.com" /></div>
+                    <div><label class="field-lbl" for="notifySmtpPass">SMTP App Password</label><input id="notifySmtpPass" class="input mono" type="password" autocomplete="off" placeholder="App password (RAM-only)" /></div>
+                  </div>
+                  <label class="field-lbl" style="margin-top:6px;" for="notifySmtpTo">Recipient Email (To)</label>
+                  <input id="notifySmtpTo" class="input mono" type="email" autocomplete="off" placeholder="recipient@example.com" />
+                </div>
+
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;flex-wrap:wrap;">
+                  <span id="notifyStatusHint" class="mono muted-xs" style="font-size:10px;flex:1;">Uploaded once to remote chmod 600 notify_secret.json (wiped right after send). Never saved to disk, reports, or Git.</span>
+                  <button id="btnClearNotifySecrets" class="text-btn" type="button">Clear RAM Secrets</button>
+                </div>
+              </div>
+            </details>
 
             <div class="btn-row" style="margin-top:12px;">
               <button id="btnBatchStart" class="btn btn-primary" style="flex:1;">Start Overnight Batch</button>
@@ -835,6 +938,21 @@
               <button id="btnSshClearPwd" class="btn btn-subtle">Clear RAM Password</button>
               <button id="btnKillSlitho" class="btn btn-subtle" title="Terminate any stray S-Litho processes owned by your account to free floating licenses">Release Stray Licenses</button>
             </div>
+
+            <div class="server-sync-panel" style="margin-top:12px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                <span class="field-lbl" style="margin:0;color:var(--text);">Single-Source-of-Truth Server Core Sync (SHA-256)</span>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span id="serverSyncBadge" class="sync-badge sync-muted mono">Sync Status: Offline</span>
+                  <span id="serverParityPill" class="sync-badge sync-muted mono hidden">—</span>
+                </div>
+              </div>
+              <div class="btn-row">
+                <button id="btnSyncServerCore" class="btn btn-primary btn-sm" type="button" title="Delta-upload AutoLitho v6.6 solvers, physics &amp; daemon to ~/autolitho/core/ and ~/autolitho/worker/">Sync &amp; Upgrade Server</button>
+                <button id="btnBootstrapServerVenv" class="btn btn-subtle btn-sm" type="button" title="Create ~/autolitho/venv with NumPy, SciPy &amp; Pillow on Linux so the server daemon runs in Mode A Full Desktop Parity">Bootstrap Linux NumPy Venv</button>
+              </div>
+            </div>
+
             <div id="sshFeedback" class="feedback-box muted-xs mono" style="margin-top:10px;">Configure credentials above and click Connect &amp; Auto-Setup Server.</div>
           </section>
 
@@ -854,6 +972,8 @@
                 <tr><td class="muted-xs">Synopsys S-Litho</td><td id="telSlitho" class="mono">—</td></tr>
                 <tr><td class="muted-xs">GitHub OpenILT</td><td id="telOpenilt" class="mono">—</td></tr>
                 <tr><td class="muted-xs">Worker Deployed</td><td id="telWorker" class="mono">—</td></tr>
+                <tr><td class="muted-xs">Server Code Sync</td><td id="telSync" class="mono">—</td></tr>
+                <tr><td class="muted-xs">Server Python Parity</td><td id="telParity" class="mono">—</td></tr>
                 <tr><td class="muted-xs">Round-Trip Latency</td><td id="telLatency" class="mono">—</td></tr>
               </tbody>
             </table>

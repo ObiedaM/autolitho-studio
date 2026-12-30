@@ -20,7 +20,7 @@ from scipy import ndimage
 
 @dataclass
 class Hotspot:
-    kind: str           # BRIDGING_SHORT | PINCHING_OPEN | SRAF_PRINTING | CORNER_ROUNDING | LINE_END_PULLBACK | INNER_BRIDGING | HIGH_PVBAND | CD_BIAS
+    kind: str           # BRIDGING_SHORT | PINCHING_OPEN | SRAF_PRINTING | NEAR_BRIDGE_MARGIN | CORNER_ROUNDING | LINE_END_PULLBACK | INNER_BRIDGING | HIGH_PVBAND | CD_BIAS
     severity: float     # 0..1 normalized severity
     x_nm: float
     y_nm: float
@@ -56,6 +56,7 @@ class LithoMetrics:
     sraf_print_count: int = 0
     pw_topology_errors: int = 0
     topology_ok: bool = True
+    min_wafer_clearance_nm: Optional[float] = None
 
     def to_dict(self) -> Dict[str, Any]:
         d = asdict(self)
@@ -82,39 +83,126 @@ def _extract_boundary_mask(binary: np.ndarray) -> np.ndarray:
     return bw & (~eroded)
 
 
-def _check_wafer_topology(
-    t_bin: np.ndarray,
-    w_bw: np.ndarray,
-    window_nm: float,
-    check_sraf_printing: bool = True,
-) -> Tuple[int, int, int, List[Hotspot]]:
-    """Industrial Lithography Rule Check (LRC) for catastrophic topology defects (ICCAD 2013 / Calibre LFD).
+_STRUCT8 = np.ones((3, 3), dtype=np.int32)
 
-    Uses 8-connected component homotopy comparison between target nets T_1..T_K and printed wafer
-    components W_1..W_M to detect:
-      1. BRIDGING_SHORT: one wafer component merges >= 2 distinct target nets (electrical short circuit).
-      2. PINCHING_OPEN:  a target net vanishes (<15% area printed) or splits into >= 2 wafer pieces (open circuit).
-      3. SRAF_PRINTING:  an isolated printed wafer island (>= 4 px) appears outside a 2-px halo around target.
+
+def _min_inter_net_clearance_nm(
+    net_map: np.ndarray,
+    n_nets: int,
+    px_nm: float,
+) -> Tuple[float, Optional[Tuple[float, float]]]:
+    """Compute exact minimum Euclidean edge-to-edge clear space (nm) and midpoint (r, c) between any two nets 1..n_nets.
+
+    Uses O(log2(n_nets)) bit-plane Euclidean Distance Transforms (100% mathematically exact for any K >= 2).
     """
-    h, grid_w = t_bin.shape
-    px_nm = window_nm / float(grid_w)
-    half = window_nm / 2.0
-    struct8 = np.ones((3, 3), dtype=np.int32)
+    if n_nets < 2:
+        return (float("inf"), None)
+    n_bits = (n_nets - 1).bit_length()
+    best_dist_px = float("inf")
+    best_bit = -1
+    best_rc_b: Optional[Tuple[int, int]] = None
+    fg = net_map > 0
+    net_zero = net_map - 1  # -1 on background, 0..n_nets-1 on foreground
 
+    for bit in range(n_bits):
+        mask_bit = 1 << bit
+        s1 = fg & ((net_zero & mask_bit) != 0)
+        s0 = fg & (~s1)
+        if not np.any(s0) or not np.any(s1):
+            continue
+        d_px = ndimage.distance_transform_edt(~s0)
+        d_s1 = np.where(s1, d_px, np.inf)
+        flat_idx = int(np.argmin(d_s1))
+        d_val = float(d_s1.ravel()[flat_idx])
+        if d_val < best_dist_px:
+            best_dist_px = d_val
+            best_bit = bit
+            best_rc_b = np.unravel_index(flat_idx, net_map.shape)
+
+    if best_rc_b is None or not math.isfinite(best_dist_px):
+        return (float("inf"), None)
+
+    mask_bit = 1 << best_bit
+    s1 = fg & ((net_zero & mask_bit) != 0)
+    s0 = fg & (~s1)
+    _, indices = ndimage.distance_transform_edt(~s0, return_indices=True)
+    rb, cb = int(best_rc_b[0]), int(best_rc_b[1])
+    ra, ca = int(indices[0, rb, cb]), int(indices[1, rb, cb])
+    mid_rc = (0.5 * (ra + rb), 0.5 * (ca + cb))
+    # Subtract 1.0 pixel (half-pixel on each net's boundary) to convert center-to-center distance to clear gap
+    clearance_nm = max(0.0, (best_dist_px - 1.0) * px_nm)
+    return clearance_nm, mid_rc
+
+
+def _prepare_target_topology(t_bin: np.ndarray) -> Dict[str, Any]:
+    """Precompute target connected components, halo, and enclosed holes once per evaluation."""
     t_bw = t_bin >= 0.5
-    t_lbl, n_t = ndimage.label(t_bw, structure=struct8)
+    t_lbl, n_t = ndimage.label(t_bw, structure=_STRUCT8)
+    t_counts = np.bincount(t_lbl.ravel(), minlength=n_t + 1)
     valid_t_ids: List[int] = []
     t_areas: Dict[int, int] = {}
     for tid in range(1, n_t + 1):
-        area = int(np.sum(t_lbl == tid))
+        area = int(t_counts[tid])
         if area >= 3:
             valid_t_ids.append(tid)
             t_areas[tid] = area
 
-    if not valid_t_ids:
-        return 0, 0, 0, []
+    t_halo = ndimage.binary_dilation(t_bw, structure=_STRUCT8, iterations=2) if valid_t_ids else t_bw
 
-    w_lbl, n_w = ndimage.label(w_bw, structure=struct8)
+    inv_t_lbl, n_holes = ndimage.label(~t_bw)
+    enclosed_holes: List[Tuple[int, int]] = []
+    if n_holes > 0:
+        border_holes = (
+            set(inv_t_lbl[0, :].tolist())
+            | set(inv_t_lbl[-1, :].tolist())
+            | set(inv_t_lbl[:, 0].tolist())
+            | set(inv_t_lbl[:, -1].tolist())
+        )
+        hole_counts = np.bincount(inv_t_lbl.ravel(), minlength=n_holes + 1)
+        for hid in range(1, n_holes + 1):
+            if hid in border_holes:
+                continue
+            h_area = int(hole_counts[hid])
+            if h_area >= 12:
+                enclosed_holes.append((hid, h_area))
+
+    return {
+        "t_bw": t_bw,
+        "t_lbl": t_lbl,
+        "n_t": n_t,
+        "valid_t_ids": valid_t_ids,
+        "valid_t_set": set(valid_t_ids),
+        "t_areas": t_areas,
+        "t_halo": t_halo,
+        "inv_t_lbl": inv_t_lbl,
+        "n_holes": n_holes,
+        "enclosed_holes": enclosed_holes,
+    }
+
+
+def _analyze_wafer_corner(
+    ctx: Dict[str, Any],
+    w_bw: np.ndarray,
+    window_nm: float,
+    check_sraf_printing: bool = True,
+    compute_clearance: bool = True,
+) -> Tuple[int, int, int, List[Hotspot], Optional[float], Optional[Tuple[float, float]]]:
+    """Vectorized LRC topology check + exact inter-net wafer clearance for a single process corner."""
+    valid_t_ids: List[int] = ctx["valid_t_ids"]
+    if not valid_t_ids:
+        return 0, 0, 0, [], None, None
+
+    t_bw: np.ndarray = ctx["t_bw"]
+    t_lbl: np.ndarray = ctx["t_lbl"]
+    n_t: int = ctx["n_t"]
+    valid_t_set: set = ctx["valid_t_set"]
+    t_areas: Dict[int, int] = ctx["t_areas"]
+
+    _, grid_w = t_bw.shape
+    px_nm = window_nm / float(grid_w)
+    half = window_nm / 2.0
+
+    w_lbl, n_w = ndimage.label(w_bw, structure=_STRUCT8)
     topo_hotspots: List[Hotspot] = []
     bridging_count = 0
     pinching_count = 0
@@ -123,19 +211,32 @@ def _check_wafer_topology(
     def _rc_to_nm(r: float, c: float) -> Tuple[float, float]:
         return (round(-half + (c + 0.5) * px_nm, 1), round(half - (r + 0.5) * px_nm, 1))
 
+    # Single vectorized pass computes ALL (wid, tid) pixel overlaps in O(H*W) instead of O(n_w * n_t * H * W)
+    w_to_t: Dict[int, List[Tuple[int, int]]] = {}
+    t_to_w: Dict[int, List[Tuple[int, int]]] = {}
+    nz = (w_lbl > 0) & (t_lbl > 0)
+    if np.any(nz):
+        stride = n_t + 1
+        codes = w_lbl[nz].astype(np.int64) * stride + t_lbl[nz].astype(np.int64)
+        uniq_codes, counts = np.unique(codes, return_counts=True)
+        for code, cnt in zip(uniq_codes.tolist(), counts.tolist()):
+            tid = code % stride
+            if tid not in valid_t_set:
+                continue
+            wid = code // stride
+            w_to_t.setdefault(wid, []).append((tid, cnt))
+            t_to_w.setdefault(tid, []).append((wid, cnt))
+
     # 1. Bridging (Short-Circuit): one printed wafer component touches >= 2 distinct target nets
-    for wid in range(1, n_w + 1):
-        w_mask = (w_lbl == wid)
-        hit_tids: List[int] = []
-        for tid in valid_t_ids:
-            ov = int(np.sum(w_mask & (t_lbl == tid)))
-            min_ov = 1 if t_areas[tid] < 8 else 2
-            if ov >= min_ov:
-                hit_tids.append(tid)
+    wid_single_tid: Dict[int, int] = {}
+    any_net_bridged = False
+    for wid, hits in w_to_t.items():
+        hit_tids = [tid for tid, ov in hits if ov >= (1 if t_areas[tid] < 8 else 2)]
         if len(hit_tids) >= 2:
+            any_net_bridged = True
             n_shorts = len(hit_tids) - 1
             bridging_count += n_shorts
-            # Pinpoint bridge pixel inside (w_mask & ~t_bw) minimizing d(T_a) + d(T_b)
+            w_mask = (w_lbl == wid)
             bridge_px = w_mask & (~t_bw)
             if np.any(bridge_px):
                 d_a = ndimage.distance_transform_edt(t_lbl != hit_tids[0])
@@ -156,15 +257,17 @@ def _check_wafer_topology(
                 error_nm=round(max(gap_est, px_nm), 1),
                 recommendation=f"Catastrophic electrical short ({len(hit_tids)} separate wires merged) — reduce positive bias/serifs near gap or apply negative bias",
             ))
+        elif len(hit_tids) == 1:
+            wid_single_tid[wid] = hit_tids[0]
 
     # 2. Pinching / Open-Circuit: a target net vanishes or splits into >= 2 disconnected wafer pieces
     for tid in valid_t_ids:
-        t_mask = (t_lbl == tid)
         t_area = t_areas[tid]
-        ov_total = int(np.sum(t_mask & w_bw))
+        w_hits = t_to_w.get(tid, ())
+        ov_total = sum(cnt for _, cnt in w_hits)
         if ov_total < max(1, int(0.15 * t_area)):
             pinching_count += 1
-            coords = np.argwhere(t_mask)
+            coords = np.argwhere(t_lbl == tid)
             r, c = np.mean(coords, axis=0)
             x_nm, y_nm = _rc_to_nm(float(r), float(c))
             topo_hotspots.append(Hotspot(
@@ -177,13 +280,12 @@ def _check_wafer_topology(
             ))
             continue
 
-        # Check if this single target net broke across >= 2 distinct printed wafer components
-        w_ids_in_t, counts = np.unique(w_lbl[t_mask], return_counts=True)
         min_piece = max(2, int(0.05 * t_area))
-        sig_wids = [int(wid) for wid, cnt in zip(w_ids_in_t, counts) if wid > 0 and cnt >= min_piece]
+        sig_wids = [wid for wid, cnt in w_hits if cnt >= min_piece]
         if len(sig_wids) >= 2:
             n_breaks = len(sig_wids) - 1
             pinching_count += n_breaks
+            t_mask = (t_lbl == tid)
             break_px = t_mask & (~w_bw)
             if np.any(break_px):
                 d_a = ndimage.distance_transform_edt(w_lbl != sig_wids[0])
@@ -207,13 +309,13 @@ def _check_wafer_topology(
 
     # 3. SRAF Printing (unwanted stray silicon islands outside a 2-pixel halo around target)
     if check_sraf_printing and n_w > 0:
-        t_halo = ndimage.binary_dilation(t_bw, structure=struct8, iterations=2)
+        w_areas = np.bincount(w_lbl.ravel(), minlength=n_w + 1)
+        w_in_halo = np.bincount(w_lbl[ctx["t_halo"]].ravel(), minlength=n_w + 1)
         for wid in range(1, n_w + 1):
-            w_mask = (w_lbl == wid)
-            area = int(np.sum(w_mask))
-            if area >= 4 and not np.any(w_mask & t_halo):
+            area = int(w_areas[wid])
+            if area >= 4 and int(w_in_halo[wid]) == 0:
                 sraf_print_count += 1
-                coords = np.argwhere(w_mask)
+                coords = np.argwhere(w_lbl == wid)
                 r, c = np.mean(coords, axis=0)
                 x_nm, y_nm = _rc_to_nm(float(r), float(c))
                 topo_hotspots.append(Hotspot(
@@ -226,22 +328,14 @@ def _check_wafer_topology(
                 ))
 
     # 4. Betti-1 Enclosed Hole Closure (ring/donut/frame interior clear opening bridged shut)
-    inv_t_lbl, n_holes = ndimage.label(~t_bw)
-    if n_holes > 0:
-        border_holes = (
-            set(inv_t_lbl[0, :].tolist())
-            | set(inv_t_lbl[-1, :].tolist())
-            | set(inv_t_lbl[:, 0].tolist())
-            | set(inv_t_lbl[:, -1].tolist())
-        )
-        for hid in range(1, n_holes + 1):
-            if hid in border_holes:
-                continue
-            h_mask = (inv_t_lbl == hid)
-            h_area = int(np.sum(h_mask))
-            if h_area >= 12 and float(np.sum(h_mask & w_bw)) / float(h_area) > 0.85:
+    enclosed_holes: List[Tuple[int, int]] = ctx["enclosed_holes"]
+    if enclosed_holes:
+        inv_t_lbl: np.ndarray = ctx["inv_t_lbl"]
+        hole_ov = np.bincount(inv_t_lbl[w_bw].ravel(), minlength=ctx["n_holes"] + 1)
+        for hid, h_area in enclosed_holes:
+            if float(hole_ov[hid]) / float(h_area) > 0.85:
                 bridging_count += 1
-                coords = np.argwhere(h_mask)
+                coords = np.argwhere(inv_t_lbl == hid)
                 r, c = np.mean(coords, axis=0)
                 x_nm, y_nm = _rc_to_nm(float(r), float(c))
                 topo_hotspots.append(Hotspot(
@@ -253,7 +347,44 @@ def _check_wafer_topology(
                     recommendation="Enclosed ring/frame clear hole bridged shut — apply negative bias or deepen inner mousebites",
                 ))
 
-    return bridging_count, pinching_count, sraf_print_count, topo_hotspots
+    # 5. Exact Inter-Net Wafer Clearance (when >= 2 distinct target nets exist)
+    clearance_nm: Optional[float] = None
+    mid_rc: Optional[Tuple[float, float]] = None
+    if compute_clearance and len(valid_t_ids) >= 2:
+        if any_net_bridged:
+            clearance_nm = 0.0
+        elif wid_single_tid:
+            distinct_tids = sorted(set(wid_single_tid.values()))
+            if len(distinct_tids) >= 2:
+                tid_to_compact = {tid: idx for idx, tid in enumerate(distinct_tids, start=1)}
+                wid_to_net = np.zeros(n_w + 1, dtype=np.int32)
+                for wid, tid in wid_single_tid.items():
+                    wid_to_net[wid] = tid_to_compact[tid]
+                net_map = wid_to_net[w_lbl]
+                clr_val, mid_rc = _min_inter_net_clearance_nm(net_map, len(distinct_tids), px_nm)
+                if math.isfinite(clr_val):
+                    clearance_nm = clr_val
+
+    return bridging_count, pinching_count, sraf_print_count, topo_hotspots, clearance_nm, mid_rc
+
+
+def _check_wafer_topology(
+    t_bin: np.ndarray,
+    w_bw: np.ndarray,
+    window_nm: float,
+    check_sraf_printing: bool = True,
+) -> Tuple[int, int, int, List[Hotspot]]:
+    """Industrial Lithography Rule Check (LRC) for catastrophic topology defects (ICCAD 2013 / Calibre LFD).
+
+    Uses 8-connected component homotopy comparison between target nets T_1..T_K and printed wafer
+    components W_1..W_M to detect:
+      1. BRIDGING_SHORT: one wafer component merges >= 2 distinct target nets (electrical short circuit).
+      2. PINCHING_OPEN:  a target net vanishes (<15% area printed) or splits into >= 2 wafer pieces (open circuit).
+      3. SRAF_PRINTING:  an isolated printed wafer island (>= 4 px) appears outside a 2-px halo around target.
+    """
+    ctx = _prepare_target_topology(t_bin)
+    b, p, s, hs, _, _ = _analyze_wafer_corner(ctx, w_bw, window_nm, check_sraf_printing=check_sraf_printing, compute_clearance=False)
+    return b, p, s, hs
 
 
 def evaluate_lithography(
@@ -339,15 +470,86 @@ def evaluate_lithography(
     else:
         mrc_penalty = 10.2 + 2.5 * math.log1p((float(mrc_shots) - 80.0) / 40.0)
 
-    # 4b. Industrial LRC Catastrophic Topology Check (Bridging Shorts, Pinching Opens, SRAF Printing)
-    bridging_count, pinching_count, sraf_print_count, topo_hotspots = _check_wafer_topology(
-        t_bin, w_bw, window_nm, check_sraf_printing=True
+    # 4b. Industrial LRC Catastrophic Topology Check + Worst-Corner Inter-Net Wafer Clearance
+    topo_ctx = _prepare_target_topology(t_bin)
+    bridging_count, pinching_count, sraf_print_count, topo_hotspots, clr_nom, mid_nom = _analyze_wafer_corner(
+        topo_ctx, w_bw, window_nm, check_sraf_printing=True, compute_clearance=True
     )
-    # Process-window corner topology check: high-dose/defocus bridging (w_max) & low-dose pinching (w_min)
-    pw_b_max, _, _, _ = _check_wafer_topology(t_bin, w_max >= 0.5, window_nm, check_sraf_printing=False)
-    _, pw_p_min, _, _ = _check_wafer_topology(t_bin, w_min >= 0.5, window_nm, check_sraf_printing=False)
+    # Process-window corner topology & clearance checks: high-dose/defocus (w_min) & low-dose/defocus (w_max)
+    w_max_bw = w_max >= 0.5
+    w_min_bw = w_min >= 0.5
+    if np.array_equal(w_max_bw, w_bw):
+        pw_b_max, clr_max, mid_max = bridging_count, clr_nom, mid_nom
+    else:
+        pw_b_max, _, _, _, clr_max, mid_max = _analyze_wafer_corner(
+            topo_ctx, w_max_bw, window_nm, check_sraf_printing=False, compute_clearance=True
+        )
+    if np.array_equal(w_min_bw, w_bw):
+        pw_b_min, pw_p_min, clr_min, mid_min = bridging_count, pinching_count, clr_nom, mid_nom
+    elif np.array_equal(w_min_bw, w_max_bw):
+        pw_b_min, pw_p_min, clr_min, mid_min = pw_b_max, 0, clr_max, mid_max
+        _, pw_p_min, _, _, _, _ = _analyze_wafer_corner(
+            topo_ctx, w_min_bw, window_nm, check_sraf_printing=False, compute_clearance=False
+        )
+    else:
+        pw_b_min, pw_p_min, _, _, clr_min, mid_min = _analyze_wafer_corner(
+            topo_ctx, w_min_bw, window_nm, check_sraf_printing=False, compute_clearance=True
+        )
+
     pw_topology_errors = max(0, pw_b_max - bridging_count) + max(0, pw_p_min - pinching_count)
     topology_ok = (bridging_count == 0) and (pinching_count == 0) and (sraf_print_count == 0)
+
+    # Worst-corner inter-net wafer clearance across nominal, min, and max corners (None for single-net layouts)
+    min_wafer_clearance_nm: Optional[float] = None
+    worst_clr_mid_rc: Optional[Tuple[float, float]] = None
+    if len(topo_ctx["valid_t_ids"]) >= 2:
+        corner_clrs = [
+            (c, m) for c, m in ((clr_nom, mid_nom), (clr_min, mid_min), (clr_max, mid_max))
+            if c is not None
+        ]
+        if corner_clrs:
+            worst_c, worst_m = min(corner_clrs, key=lambda pair: pair[0])
+            min_wafer_clearance_nm = round(float(worst_c), 2)
+            worst_clr_mid_rc = worst_m
+
+    # Smooth Near-Bridge Wafer-Clearance Guard: stops 1-2 px near-bridge lobes before they short across corners!
+    # Adaptive safety threshold clear_spec_nm = min(25.0, 0.55 * target_min_gap_nm) protects tiny EUV gaps while
+    # enforcing full 25.0 nm wafer clearance on 193i/DUV clips (e.g., M1_test4's 62.5 nm gap).
+    near_bridge_penalty = 0.0
+    if (
+        len(topo_ctx["valid_t_ids"]) >= 2
+        and bridging_count == 0
+        and pw_b_max == 0
+        and pw_b_min == 0
+        and min_wafer_clearance_nm is not None
+        and 0.0 < min_wafer_clearance_nm < 25.0
+    ):
+        t_remap = np.zeros(topo_ctx["n_t"] + 1, dtype=np.int32)
+        for compact_i, tid in enumerate(topo_ctx["valid_t_ids"], start=1):
+            t_remap[tid] = compact_i
+        target_min_gap_nm, _ = _min_inter_net_clearance_nm(
+            t_remap[topo_ctx["t_lbl"]], len(topo_ctx["valid_t_ids"]), px_nm
+        )
+        clear_spec_nm = min(25.0, 0.55 * target_min_gap_nm)
+        if clear_spec_nm > 1e-6 and min_wafer_clearance_nm < clear_spec_nm:
+            deficit = (clear_spec_nm - min_wafer_clearance_nm) / clear_spec_nm
+            near_bridge_penalty = 25.0 * (deficit * deficit)
+            if worst_clr_mid_rc is not None:
+                nb_x = round(-half + (worst_clr_mid_rc[1] + 0.5) * px_nm, 1)
+                nb_y = round(half - (worst_clr_mid_rc[0] + 0.5) * px_nm, 1)
+            else:
+                nb_x, nb_y = 0.0, 0.0
+            topo_hotspots.append(Hotspot(
+                kind="NEAR_BRIDGE_MARGIN",
+                severity=round(min(0.95, max(0.35, deficit)), 3),
+                x_nm=nb_x,
+                y_nm=nb_y,
+                error_nm=round(clear_spec_nm - min_wafer_clearance_nm, 1),
+                recommendation=(
+                    f"Tight inter-net wafer clearance ({min_wafer_clearance_nm:.1f} nm < {clear_spec_nm:.1f} nm safety margin) — "
+                    "reduce positive bias or pull back serifs/hammerheads facing the adjacent net"
+                ),
+            ))
 
     # Heavy catastrophic topology penalty (ICCAD 2013 / Calibre LRC): prevents any solver from
     # accepting a short-circuited or broken-wire mask to chase marginal average EPE improvements!
@@ -366,6 +568,7 @@ def evaluate_lithography(
         + w["pvband"] * pvband_pct
         + w["mrc"] * mrc_penalty * 10.0
         + topo_penalty
+        + near_bridge_penalty
     )
 
     passed_spec = (epe_violations == 0) and (l2_pct < 6.0) and (pvband_pct < 22.0) and topology_ok
@@ -489,4 +692,5 @@ def evaluate_lithography(
         sraf_print_count=sraf_print_count,
         pw_topology_errors=pw_topology_errors,
         topology_ok=topology_ok,
+        min_wafer_clearance_nm=min_wafer_clearance_nm,
     )

@@ -161,7 +161,8 @@ def _apply_exposure_settings(sl: SLitho, ch: Any, optics: Dict[str, Any]) -> Dic
                     continue
         return False
 
-    # 1. Enable/disable Liquid Immersion FIRST (S-Litho requires immersion n>1 BEFORE setting NA > 0.9999!)
+    # 1. Liquid Immersion + Projection NA ordering (S-Litho requires immersion n>1 BEFORE NA > 0.9999,
+    #    and lowering NA <= 0.95 BEFORE turning Liquid Immersion OFF when switching optics mid-session!)
     req_na = float(optics["na"]) if optics.get("na") is not None else None
     req_imm = float(optics.get("immersion_index") or 1.0)
     need_imm = (req_imm > 1.01) or (req_na is not None and req_na > 0.98)
@@ -171,14 +172,15 @@ def _apply_exposure_settings(sl: SLitho, ch: Any, optics: Dict[str, Any]) -> Dic
         if _try_str(["/Process/Exposure/Liquid Immersion/Enabled"], ["true"], "immersion_enabled"):
             _try_float(["/Process/Exposure/Liquid Immersion/Refraction"], n_fluid, "immersion_index")
             imm_active = True
+        if req_na is not None:
+            max_na = (max(1.44, req_imm) * 0.97) if imm_active else 0.95
+            safe_na = max(0.15, min(req_na, max_na))
+            _try_float(["/Process/Exposure/Projection/NA"], safe_na, "na")
     else:
+        if req_na is not None:
+            safe_na = max(0.15, min(req_na, 0.95))
+            _try_float(["/Process/Exposure/Projection/NA"], safe_na, "na")
         _try_str(["/Process/Exposure/Liquid Immersion/Enabled"], ["false"], "immersion_enabled")
-
-    # 2. Set Projection NA (clamp strictly inside physical limit n*0.97 so S-Litho never aborts)
-    if req_na is not None:
-        max_na = (max(1.44, req_imm) * 0.97) if imm_active else 0.95
-        safe_na = max(0.15, min(req_na, max_na))
-        _try_float(["/Process/Exposure/Projection/NA"], safe_na, "na")
 
     # 3. Illumination Pupil (exact S-Litho Y-2026.06 Multi Shape / Annular / Circle parameter tree)
     stype = (optics.get("source_type") or "").lower().strip()
@@ -264,6 +266,32 @@ def _load_candidate_mask(
         except Exception:
             pass
     return added
+
+
+def _optics_signature(opt: Dict[str, Any]) -> tuple:
+    """Normalized key of exposure/pupil settings so S-Litho is only reconfigured when optics actually change."""
+    na_val = round(float(opt["na"]), 5) if opt.get("na") is not None else None
+    return (
+        na_val,
+        round(float(opt.get("immersion_index") or 1.0), 4),
+        str(opt.get("source_type") or "").lower().strip(),
+        round(float(opt.get("sigma_outer") or 0.85), 4),
+        round(float(opt.get("sigma_inner") or 0.50), 4),
+        round(float(opt.get("pole_angle_deg") or 35.0), 3),
+        round(float(opt.get("source_rotation_deg") or 0.0), 3),
+        str(opt.get("polarization") or "").lower().strip(),
+    )
+
+
+def _merge_candidate_optics(base_optics: Dict[str, Any], override: Any) -> Dict[str, Any]:
+    """Merge an optional per-candidate optics dict (e.g. for 13D Joint SMO) onto base optics."""
+    if not isinstance(override, dict) or not override:
+        return base_optics
+    merged = dict(base_optics)
+    for k, v in override.items():
+        if v is not None:
+            merged[k] = v
+    return merged
 
 
 def _pick_template(requested: str | None, optics: Dict[str, Any]) -> tuple[str, bool]:
@@ -361,6 +389,11 @@ def run_job(payload: Dict[str, Any]) -> Dict[str, Any]:
             pass
 
         applied_exposure = _apply_exposure_settings(sl, ch, optics)
+        current_opt_sig = _optics_signature(optics)
+        optics_reconfigs = 1
+        current_win_nm = float(window_nm) if window_nm is not None else None
+        current_res_nm = float(res_xy_nm)
+        default_include_aerial = bool(payload.get("include_aerial", True))
 
         for cand in candidates:
             t_c = time.time()
@@ -369,28 +402,77 @@ def run_job(payload: Dict[str, Any]) -> Dict[str, Any]:
             polygons = cand.get("polygons", [])
             eval_corners = bool(cand.get("evaluate_corners", True))
             export_gds_path = cand.get("export_gds_path")
+            include_aerial = bool(cand.get("include_aerial", default_include_aerial))
+
+            # Per-candidate optics override (13D Joint SMO): only reconfigure S-Litho when optics actually change!
+            cand_override = cand.get("optics") if isinstance(cand.get("optics"), dict) else None
+            eff_optics = _merge_candidate_optics(optics, cand_override)
+            eff_sig = _optics_signature(eff_optics)
+            cand_applied_exp = None
+            if eff_sig != current_opt_sig:
+                cand_applied_exp = _apply_exposure_settings(sl, ch, eff_optics)
+                current_opt_sig = eff_sig
+                optics_reconfigs += 1
+
+            # Optional per-candidate window / resolution override
+            if cand_override and cand_override.get("window_nm") is not None:
+                c_win = max(400.0, min(float(cand_override["window_nm"]), 12000.0))
+                if current_win_nm is None or abs(c_win - current_win_nm) > 1e-3:
+                    try:
+                        sl.setValueFloat(ch, f"/Metrology/Windows/{win}/Center/X", 0.0)
+                        sl.setValueFloat(ch, f"/Metrology/Windows/{win}/Center/Y", 0.0)
+                        sl.setValueFloat(ch, f"/Metrology/Windows/{win}/Width", c_win)
+                        sl.setValueFloat(ch, f"/Metrology/Windows/{win}/Height", c_win)
+                    except Exception:
+                        pass
+                    current_win_nm = c_win
+            if cand_override and cand_override.get("resolution_xy_nm") is not None:
+                c_res = max(10.0, min(float(cand_override["resolution_xy_nm"]), 120.0))
+                if abs(c_res - current_res_nm) > 1e-3:
+                    try:
+                        sl.setValueFloat(ch, "/Resolution/X", c_res)
+                        sl.setValueFloat(ch, "/Resolution/Y", c_res)
+                    except Exception:
+                        pass
+                    current_res_nm = c_res
+
+            c_dose_nom = (
+                float(cand_override["dose_nominal"])
+                if (cand_override and cand_override.get("dose_nominal") is not None)
+                else dose_nom
+            )
+            c_defocus_delta = (
+                float(cand_override["defocus_delta_nm"])
+                if (cand_override and cand_override.get("defocus_delta_nm") is not None)
+                else defocus_delta
+            )
+            c_dose_delta_pct = (
+                float(cand_override["dose_delta_pct"])
+                if (cand_override and cand_override.get("dose_delta_pct") is not None)
+                else dose_delta_pct
+            )
 
             n_added = _load_candidate_mask(sl, ch, rects, polygons)
 
             # Nominal condition
             sl.setValueFloat(ch, "/Process/Exposure/Defocus", 0.0)
-            sl.setValueFloat(ch, "/Process/Exposure/Dose", dose_nom)
+            sl.setValueFloat(ch, "/Process/Exposure/Dose", c_dose_nom)
             sl.singleRun(ch)
-            aerial_nom = _extract_intensity_2d(sl, ch, win)
+            aerial_nom = _extract_intensity_2d(sl, ch, win) if include_aerial else None
             contour_nom = _extract_resist_contours(sl, ch, win)
 
             contour_min = contour_nom
             contour_max = contour_nom
             if eval_corners:
-                dose_hi = dose_nom * (1.0 + dose_delta_pct / 100.0)
-                dose_lo = dose_nom * (1.0 - dose_delta_pct / 100.0)
+                dose_hi = c_dose_nom * (1.0 + c_dose_delta_pct / 100.0)
+                dose_lo = c_dose_nom * (1.0 - c_dose_delta_pct / 100.0)
 
-                sl.setValueFloat(ch, "/Process/Exposure/Defocus", defocus_delta)
+                sl.setValueFloat(ch, "/Process/Exposure/Defocus", c_defocus_delta)
                 sl.setValueFloat(ch, "/Process/Exposure/Dose", dose_hi)
                 sl.singleRun(ch)
                 contour_min = _extract_resist_contours(sl, ch, win)
 
-                sl.setValueFloat(ch, "/Process/Exposure/Defocus", -defocus_delta)
+                sl.setValueFloat(ch, "/Process/Exposure/Defocus", -c_defocus_delta)
                 sl.setValueFloat(ch, "/Process/Exposure/Dose", dose_lo)
                 sl.singleRun(ch)
                 contour_max = _extract_resist_contours(sl, ch, win)
@@ -407,7 +489,7 @@ def run_job(payload: Dict[str, Any]) -> Dict[str, Any]:
                 except Exception as gerr:
                     gds_saved = f"error:{gerr}"
 
-            results.append({
+            res_entry: Dict[str, Any] = {
                 "id": cid,
                 "features_loaded": n_added,
                 "runtime_sec": round(time.time() - t_c, 3),
@@ -416,7 +498,10 @@ def run_job(payload: Dict[str, Any]) -> Dict[str, Any]:
                 "contours_min_nm": contour_min,
                 "contours_max_nm": contour_max,
                 "gds_saved": gds_saved,
-            })
+            }
+            if cand_applied_exp is not None:
+                res_entry["applied_exposure"] = cand_applied_exp
+            results.append(res_entry)
 
         save_slo_path = payload.get("save_slo_path")
         saved_slo = None
@@ -434,12 +519,14 @@ def run_job(payload: Dict[str, Any]) -> Dict[str, Any]:
         return {
             "ok": True,
             "engine": "Synopsys S-Litho Y-2026.06",
+            "worker_version": "6.6.0",
             "slitho_version": slitho_ver,
             "checked_out_licenses": checked_licenses,
             "linux_pid": os.getpid(),
             "linux_user": os.environ.get("USER", "unknown"),
             "template_used": template,
             "applied_exposure": applied_exposure,
+            "optics_reconfigs": optics_reconfigs,
             "saved_slo": saved_slo,
             "host": socket.gethostname(),
             "omp_threads": omp_threads,

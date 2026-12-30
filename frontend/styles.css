@@ -1,4 +1,4 @@
-/* AutoLitho Studio v6.5.0 — Cleanroom Obsidian & Safelight Amber Design System
+/* AutoLitho Studio v6.6.0 — Cleanroom Obsidian & Safelight Amber Design System
  * Principles: Deep carbon #09090B canvas, #121215 elevated surfaces, 1px hairline borders,
  * single intentional brand accent (#E5A00D cleanroom amber), tabular-nums everywhere, zero AI purple slop.
  */
@@ -547,6 +547,15 @@ input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer;
   background: rgba(34, 178, 108, 0.1);
   border-color: rgba(34, 178, 108, 0.35);
   color: #a7f3d0;
+}
+.hs-pill.warn {
+  background: rgba(229, 160, 13, 0.13);
+  border-color: rgba(229, 160, 13, 0.45);
+  color: #fde68a;
+}
+.tag-skip {
+  background: rgba(161, 161, 170, 0.18);
+  color: #d4d4d8;
 }
 
 /* ---------------- LOWER SPLIT: CHART + LEDGER ---------------- */
@@ -1243,4 +1252,72 @@ body.simple-mode #exposureCard.simple-pinned {
   border-radius: 50%;
   background: #22b26c;
   box-shadow: 0 0 6px #22b26c;
+}
+
+/* v6.6 Server Sync Badges, Overnight Auto-Pull Banner & Collapsible Notification Box */
+.server-sync-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+.server-sync-panel {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px 12px;
+}
+.sync-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+.sync-badge.sync-ok {
+  background: rgba(34, 178, 108, 0.14);
+  border-color: rgba(34, 178, 108, 0.45);
+  color: #86efac;
+}
+.sync-badge.sync-warn {
+  background: rgba(229, 160, 13, 0.16);
+  border-color: rgba(229, 160, 13, 0.55);
+  color: #fcd34d;
+  cursor: pointer;
+}
+.sync-badge.sync-muted {
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--text-2);
+}
+.unpulled-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: rgba(34, 178, 108, 0.10);
+  border: 1px solid rgba(34, 178, 108, 0.45);
+  border-radius: 8px;
+  padding: 8px 12px;
+  color: #a7f3d0;
+  font-size: 12px;
+}
+.notify-details {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+.notify-group {
+  padding-top: 2px;
 }

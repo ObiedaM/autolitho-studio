@@ -6,17 +6,59 @@ import json
 import shlex
 from typing import Any, Dict, List, Optional, Sequence
 import numpy as np
-from PIL import Image, ImageDraw
 from scipy import ndimage
+
+try:
+    from PIL import Image, ImageDraw
+    _HAS_PIL = True
+except Exception:
+    Image = None  # type: ignore[assignment]
+    ImageDraw = None  # type: ignore[assignment]
+    _HAS_PIL = False
 
 from ..layouts.library import LayoutSpec, RectFeature, rasterize_rects
 from ..live_console import console_bus
 from ..metrics import evaluate_lithography
-from ..ssh_manager import DEFAULT_REMOTE_WORKER, SSHConnectionManager
 from .local_physics import SimOutput
+
+try:
+    from ..ssh_manager import DEFAULT_REMOTE_WORKER, SSHConnectionManager
+except Exception:
+    DEFAULT_REMOTE_WORKER = "autolitho/worker/slitho_worker.py"
+    SSHConnectionManager = Any  # type: ignore[misc,assignment]
 
 BEGIN_TAG = "__AUTOLITHO_JSON_BEGIN__"
 END_TAG = "__AUTOLITHO_JSON_END__"
+
+
+def _rasterize_contours_numpy(
+    polys_nm: Sequence[Sequence[Sequence[float]]],
+    window_nm: float,
+    grid_size: int = 128,
+) -> np.ndarray:
+    """Pure-NumPy vectorized even-odd polygon rasterizer (fallback when Pillow is absent on Linux servers)."""
+    half = window_nm / 2.0
+    step = window_nm / float(grid_size)
+    xs = -half + (np.arange(grid_size, dtype=np.float64) + 0.5) * step
+    ys = half - (np.arange(grid_size, dtype=np.float64) + 0.5) * step
+    xx, yy = np.meshgrid(xs, ys)
+    acc = np.zeros((grid_size, grid_size), dtype=np.uint8)
+    for poly in polys_nm:
+        n = len(poly)
+        if n < 3:
+            continue
+        inside = np.zeros((grid_size, grid_size), dtype=bool)
+        pts = [(float(p[0]), float(p[1])) for p in poly]
+        x1, y1 = pts[-1]
+        for x2, y2 in pts:
+            if y1 != y2:
+                cond = (y1 > yy) != (y2 > yy)
+                if np.any(cond):
+                    x_int = x1 + (yy - y1) * ((x2 - x1) / (y2 - y1))
+                    inside ^= cond & (xx < x_int)
+            x1, y1 = x2, y2
+        acc ^= inside.astype(np.uint8)
+    return acc.astype(np.float32)
 
 
 def _rasterize_contours(
@@ -24,18 +66,28 @@ def _rasterize_contours(
     window_nm: float,
     grid_size: int = 128,
 ) -> np.ndarray:
-    half = window_nm / 2.0
-    scale = grid_size / window_nm
-    acc = np.zeros((grid_size, grid_size), dtype=np.uint8)
-    for poly in polys_nm:
-        if len(poly) < 3:
-            continue
-        pts = [((float(x) + half) * scale, (half - float(y)) * scale) for x, y in poly]
-        img = Image.new("L", (grid_size, grid_size), 0)
-        draw = ImageDraw.Draw(img)
-        draw.polygon(pts, fill=1, outline=1)
-        acc ^= np.array(img, dtype=np.uint8)
-    return acc.astype(np.float32)
+    """Exact pixel-center even-odd contour rasterizer (zero +1px PIL outline bloat; bit-identical on Windows & Linux)."""
+    return _rasterize_contours_numpy(polys_nm, window_nm, grid_size)
+
+
+def _build_slitho_optics(layout: LayoutSpec, resolution_xy_nm: float = 40.0) -> Dict[str, Any]:
+    """Build canonical S-Litho worker optics dictionary from a LayoutSpec."""
+    return {
+        "wavelength_nm": layout.wavelength_nm,
+        "na": layout.na,
+        "dose_nominal": layout.dose_nominal,
+        "defocus_delta_nm": layout.defocus_delta_nm,
+        "dose_delta_pct": layout.dose_delta_pct,
+        "window_nm": layout.window_nm,
+        "resolution_xy_nm": float(resolution_xy_nm),
+        "source_type": layout.source_type,
+        "sigma_outer": layout.sigma_outer,
+        "sigma_inner": layout.sigma_inner,
+        "pole_angle_deg": layout.pole_angle_deg,
+        "source_rotation_deg": layout.source_rotation_deg,
+        "polarization": layout.polarization,
+        "immersion_index": layout.immersion_index,
+    }
 
 
 def _resample_aerial(aerial_dict: Dict[str, Any], grid_size: int = 128) -> np.ndarray:
@@ -53,13 +105,24 @@ class SLithoSSHEngine:
 
     name = "Synopsys S-Litho Y-2026.06 (Remote SSH)"
 
-    def __init__(self, ssh_manager: SSHConnectionManager, grid_size: int = 128):
+    def __init__(self, ssh_manager: Optional[SSHConnectionManager] = None, grid_size: int = 128):
         self.ssh = ssh_manager
         self.grid_size = grid_size
         self.template_slo: Optional[str] = None
         self.last_wire_proof: Optional[Dict[str, Any]] = None
 
+    @property
+    def profile(self) -> Any:
+        return self.ssh.profile if self.ssh is not None else None
+
+    def _open_client(self, timeout: float = 8.0) -> Any:
+        if self.ssh is None:
+            raise RuntimeError("No SSHConnectionManager attached to SLithoSSHEngine.")
+        return self.ssh._open_client(timeout=timeout)
+
     def probe_server(self, timeout_sec: int = 6) -> Dict[str, Any]:
+        if self.ssh is None:
+            return {"connected": False, "error": "No SSHConnectionManager attached."}
         return self.ssh.probe_server(timeout=float(timeout_sec))
 
     def evaluate_batch(
@@ -71,32 +134,31 @@ class SLithoSSHEngine:
         timeout_sec: int = 180,
         template_slo: Optional[str] = None,
         save_slo_path: Optional[str] = None,
+        candidates_optics: Optional[List[Optional[Dict[str, Any]]]] = None,
+        export_gds_paths: Optional[List[Optional[str]]] = None,
     ) -> List[SimOutput]:
+        if self.ssh is None:
+            raise RuntimeError("No SSHConnectionManager attached to SLithoSSHEngine.")
         prof = self.ssh.profile
+        cand_payload: List[Dict[str, Any]] = []
+        for idx, rects in enumerate(candidates_rects):
+            entry: Dict[str, Any] = {
+                "id": f"c{idx}",
+                "rects": [r.to_dict() for r in rects],
+                "evaluate_corners": evaluate_corners,
+            }
+            if candidates_optics is not None and idx < len(candidates_optics) and candidates_optics[idx]:
+                entry["optics"] = dict(candidates_optics[idx])
+            if export_gds_paths is not None and idx < len(export_gds_paths) and export_gds_paths[idx]:
+                entry["export_gds_path"] = str(export_gds_paths[idx])
+            cand_payload.append(entry)
+
         payload = {
             "template_slo": template_slo or self.template_slo or "",
             "save_slo_path": save_slo_path or "",
             "omp_threads": prof.omp_threads,
-            "optics": {
-                "wavelength_nm": layout.wavelength_nm,
-                "na": layout.na,
-                "dose_nominal": layout.dose_nominal,
-                "defocus_delta_nm": layout.defocus_delta_nm,
-                "dose_delta_pct": layout.dose_delta_pct,
-                "window_nm": layout.window_nm,
-                "resolution_xy_nm": prof.resolution_xy_nm,
-                "source_type": layout.source_type,
-                "sigma_outer": layout.sigma_outer,
-                "sigma_inner": layout.sigma_inner,
-                "pole_angle_deg": layout.pole_angle_deg,
-                "source_rotation_deg": layout.source_rotation_deg,
-                "polarization": layout.polarization,
-                "immersion_index": layout.immersion_index,
-            },
-            "candidates": [
-                {"id": f"c{idx}", "rects": [r.to_dict() for r in rects], "evaluate_corners": evaluate_corners}
-                for idx, rects in enumerate(candidates_rects)
-            ],
+            "optics": _build_slitho_optics(layout, resolution_xy_nm=prof.resolution_xy_nm),
+            "candidates": cand_payload,
         }
 
         console_bus.emit(
@@ -160,8 +222,8 @@ class SLithoSSHEngine:
             },
             "raw_return_preview": {
                 "aerial_grid_shape": [
-                    len(first_res.get("aerial_nom", {}).get("grid", [])),
-                    len((first_res.get("aerial_nom", {}).get("grid") or [[]])[0]),
+                    len((first_res.get("aerial_nom") or {}).get("grid", [])),
+                    len(((first_res.get("aerial_nom") or {}).get("grid") or [[]])[0]),
                 ],
                 "contour_count": len(first_res.get("contours_nom_nm") or []),
                 "first_contour_vertex_count": len(first_poly),
@@ -177,14 +239,25 @@ class SLithoSSHEngine:
         for idx, res in enumerate(resp["results"]):
             rects = candidates_rects[idx]
             mask = rasterize_rects(rects, layout.window_nm, self.grid_size)
-            aerial_nom = _resample_aerial(res["aerial_nom"], self.grid_size)
             c_nom = res.get("contours_nom_nm") or []
             c_min = res.get("contours_min_nm") or c_nom
             c_max = res.get("contours_max_nm") or c_nom
+            raw_aerial = res.get("aerial_nom")
+            if isinstance(raw_aerial, dict) and raw_aerial.get("grid"):
+                aerial_nom = _resample_aerial(raw_aerial, self.grid_size)
+            else:
+                aerial_nom = None
 
-            w_nom = _rasterize_contours(c_nom, layout.window_nm, self.grid_size) if c_nom else (aerial_nom <= 0.30).astype(np.float32)
+            if c_nom:
+                w_nom = _rasterize_contours(c_nom, layout.window_nm, self.grid_size)
+            elif aerial_nom is not None:
+                w_nom = (aerial_nom <= 0.30).astype(np.float32)
+            else:
+                w_nom = np.zeros((self.grid_size, self.grid_size), dtype=np.float32)
             w_min = _rasterize_contours(c_min, layout.window_nm, self.grid_size) if c_min else w_nom
             w_max = _rasterize_contours(c_max, layout.window_nm, self.grid_size) if c_max else w_nom
+            if aerial_nom is None:
+                aerial_nom = (1.0 - w_nom).astype(np.float32)
 
             metrics = evaluate_lithography(
                 target=target, mask=mask, wafer_nom=w_nom, wafer_min=w_min, wafer_max=w_max,
@@ -204,7 +277,12 @@ class SLithoSSHEngine:
         mask_rects: List[RectFeature],
         weights: Optional[Dict[str, float]] = None,
         template_slo: Optional[str] = None,
+        evaluate_corners: bool = True,
     ) -> SimOutput:
         return self.evaluate_batch(
-            layout, [mask_rects], weights=weights, evaluate_corners=True, template_slo=template_slo
+            layout,
+            [mask_rects],
+            weights=weights,
+            evaluate_corners=evaluate_corners,
+            template_slo=template_slo,
         )[0]

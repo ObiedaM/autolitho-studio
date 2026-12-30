@@ -24,6 +24,8 @@ const state = {
   terminalOpen: false,
   notifyEnabled: true,
   pendingTemplateSlo: "",
+  serverSyncInfo: null,
+  autoPullAttempted: false,
   consoleSource: null,
   ptySocket: null,
 };
@@ -169,7 +171,7 @@ function hideOfflineToast() {
   $("offlineToast")?.classList.add("hidden");
 }
 
-const PREFS_KEY = "autolitho_prefs_v65";
+const PREFS_KEY = "autolitho_prefs_v66";
 let _restoringPrefs = false;
 let _prefsSyncTimer = null;
 
@@ -205,9 +207,11 @@ function collectUserPrefs() {
     batchIters: $("batchItersInput")?.value || "60",
     batchHours: $("batchHoursInput")?.value || "8",
     batchEngine: $("batchEngineSelect")?.value || "local",
+    batchEvalCornersMode: $("batchEvalCornersMode")?.value || "full_3corner",
     batchSolvers: Array.from(document.querySelectorAll(".batch-solver-chk:checked")).map((c) => c.value),
     batchAutoExposure: Boolean($("batchAutoExposure")?.checked),
     batchUsePlaybook: Boolean($("batchUsePlaybook")?.checked),
+    autoPullCompleted: Boolean($("chkAutoPullCompleted")?.checked),
     notifyEnabled: Boolean(state.notifyEnabled),
   };
 }
@@ -245,6 +249,7 @@ async function restoreUserPrefs(prefData = null) {
     try {
       const raw =
         localStorage.getItem(PREFS_KEY) ||
+        localStorage.getItem("autolitho_prefs_v65") ||
         localStorage.getItem("autolitho_prefs_v64") ||
         localStorage.getItem("autolitho_prefs_v63");
       if (raw) p = JSON.parse(raw);
@@ -269,12 +274,14 @@ async function restoreUserPrefs(prefData = null) {
     if (p.batchIters && $("batchItersInput")) $("batchItersInput").value = p.batchIters;
     if (p.batchHours && $("batchHoursInput")) $("batchHoursInput").value = p.batchHours;
     if (p.batchEngine && $("batchEngineSelect")) $("batchEngineSelect").value = p.batchEngine;
+    if (p.batchEvalCornersMode && $("batchEvalCornersMode")) $("batchEvalCornersMode").value = p.batchEvalCornersMode;
     if (Array.isArray(p.batchSolvers) && p.batchSolvers.length) {
       const selSet = new Set(p.batchSolvers);
       document.querySelectorAll(".batch-solver-chk").forEach((c) => { c.checked = selSet.has(c.value); });
     }
     if (typeof p.batchAutoExposure === "boolean" && $("batchAutoExposure")) $("batchAutoExposure").checked = p.batchAutoExposure;
     if (typeof p.batchUsePlaybook === "boolean" && $("batchUsePlaybook")) $("batchUsePlaybook").checked = p.batchUsePlaybook;
+    if (typeof p.autoPullCompleted === "boolean" && $("chkAutoPullCompleted")) $("chkAutoPullCompleted").checked = p.autoPullCompleted;
     if (typeof p.notifyEnabled === "boolean") applyNotifyToggleUI(p.notifyEnabled);
     if (p.optics) {
       const o = p.optics;
@@ -439,21 +446,141 @@ function readSshForm() {
   };
 }
 
+function updateSyncStatusUI(syncInfo) {
+  state.serverSyncInfo = syncInfo || null;
+  const connected = Boolean(syncInfo && (syncInfo.connected || syncInfo.ok || syncInfo.remote_hash8));
+  const synced = Boolean(syncInfo && syncInfo.synced);
+  const hash8 = String(syncInfo?.local_hash8 || "").slice(0, 8);
+  const changed = Array.isArray(syncInfo?.changed_files) ? syncInfo.changed_files : [];
+  const mode = String(syncInfo?.remote_python_mode || "unknown");
+  const verShort = String(syncInfo?.version || "6.6.0").split(".").slice(0, 2).join(".");
+
+  const badgeText = !connected
+    ? (hash8 ? `Offline · Local (v${verShort} · ${hash8})` : "Sync Status: Offline")
+    : synced
+    ? `Synced (v${verShort} · ${hash8})`
+    : "Server Outdated — Sync";
+  const badgeCls = !connected ? "sync-badge sync-muted mono" : (synced ? "sync-badge sync-ok mono" : "sync-badge sync-warn mono");
+  const badgeTitle = !connected
+    ? (syncInfo?.error ? `Offline: ${syncInfo.error}` : "Connect to campus server to check SHA-256 sync status")
+    : synced
+    ? `Server ~/autolitho/core & workers match local SHA-256 (${hash8})`
+    : `${changed.length} file(s) differ on server (${changed.slice(0, 5).join(", ")}${changed.length > 5 ? "…" : ""}) — click to sync now`;
+
+  ["serverSyncBadge", "batchSyncBadge"].forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    el.className = badgeCls;
+    el.textContent = badgeText;
+    el.title = badgeTitle;
+  });
+
+  const parityText = mode === "full_parity"
+    ? "Mode A · Full Parity (NumPy+SciPy)"
+    : (mode === "stdlib_fallback" ? "Mode B · Stdlib Fallback" : "—");
+  const parityCls = mode === "full_parity" ? "sync-badge sync-ok mono" : "sync-badge sync-warn mono";
+  ["serverParityPill", "batchParityBadge"].forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    if (connected && (mode === "full_parity" || mode === "stdlib_fallback")) {
+      el.classList.remove("hidden");
+      el.className = parityCls;
+      el.textContent = parityText;
+      el.title = mode === "full_parity"
+        ? `Desktop-identical backend.* solvers running on ${syncInfo?.remote_parity_python || "Linux Python"}`
+        : "Pure-stdlib Mode B active (click Bootstrap Linux NumPy Venv for Mode A Full Parity)";
+    } else {
+      el.classList.add("hidden");
+    }
+  });
+
+  if ($("telSync")) {
+    $("telSync").textContent = !connected
+      ? "Offline"
+      : synced
+      ? `SYNCED v${syncInfo.version || "6.6.0"} (${hash8})`
+      : `OUTDATED (${changed.length} changed · local ${hash8})`;
+  }
+  if ($("telParity")) {
+    $("telParity").textContent = !connected
+      ? "—"
+      : mode === "full_parity"
+      ? `Full Parity (NumPy+SciPy · ${syncInfo.remote_parity_python || "python3"})`
+      : `Stdlib Fallback (has_numpy=${Boolean(syncInfo.has_numpy)}, has_scipy=${Boolean(syncInfo.has_scipy)})`;
+  }
+}
+
+async function checkServerSyncStatus() {
+  try {
+    const st = await apiFetch("/api/server/sync-status");
+    updateSyncStatusUI(st);
+    return st;
+  } catch (err) {
+    updateSyncStatusUI({ connected: false, synced: false, error: err.message });
+    return null;
+  }
+}
+
+async function syncServerCoreNow(bootstrapVenv = false) {
+  const btns = [$("btnSyncServerCore"), $("btnBootstrapServerVenv"), $("btnBatchSyncNow")].filter(Boolean);
+  btns.forEach((b) => (b.disabled = true));
+  const label = bootstrapVenv ? "Syncing v6.6 core & bootstrapping ~/autolitho/venv (NumPy/SciPy)…" : "Delta-syncing AutoLitho v6.6 core & workers to campus server…";
+  if ($("sshFeedback")) {
+    $("sshFeedback").className = "feedback-box mono muted-xs";
+    $("sshFeedback").textContent = label;
+  }
+  if ($("batchFormMsg")) $("batchFormMsg").textContent = label;
+  try {
+    const res = await apiFetch("/api/server/sync", {
+      method: "POST",
+      body: JSON.stringify({ force: false, bootstrap_venv: Boolean(bootstrapVenv) }),
+    });
+    updateSyncStatusUI({ ...res, connected: true });
+    const upCnt = (res.uploaded_files || []).length;
+    const skipCnt = (res.skipped_files || []).length;
+    const venvTxt = res.venv_note ? ` · ${res.venv_note}` : "";
+    const summary = `Server synced to v${res.version} (${res.local_hash8}): ${upCnt} uploaded, ${skipCnt} up-to-date, mode=${res.remote_python_mode} (${res.elapsed_sec}s)${venvTxt}`;
+    if ($("sshFeedback")) {
+      $("sshFeedback").className = res.ok ? "feedback-box mono ok" : "feedback-box mono err";
+      $("sshFeedback").textContent = summary;
+    }
+    if ($("batchFormMsg")) $("batchFormMsg").textContent = summary;
+    return res;
+  } catch (err) {
+    const errMsg = `Server sync failed: ${err.message}`;
+    if ($("sshFeedback")) {
+      $("sshFeedback").className = "feedback-box mono err";
+      $("sshFeedback").textContent = errMsg;
+    }
+    if ($("batchFormMsg")) $("batchFormMsg").textContent = errMsg;
+    return null;
+  } finally {
+    btns.forEach((b) => (b.disabled = false));
+  }
+}
+
 async function probeServer() {
   $("serverStatusLabel").textContent = "Probing SSH…";
   try {
     const info = await apiFetch("/api/server/status");
     updateTelemetryUI(info);
-    if (info.connected) refreshTemplates();
+    if (info.connected) {
+      refreshTemplates();
+      checkServerSyncStatus();
+      checkRemoteServerBatches({ silent: true, allowAutoPull: true });
+    } else {
+      updateSyncStatusUI({ connected: false, synced: false, error: info.error || "Offline" });
+    }
   } catch (err) {
     updateTelemetryUI({ connected: false, error: err.message });
+    updateSyncStatusUI({ connected: false, synced: false, error: err.message });
   }
 }
 
 async function runSshBootstrap() {
   const fb = $("sshFeedback");
   fb.className = "feedback-box mono muted-xs";
-  fb.textContent = "Connecting via Paramiko SSH and uploading headless S-Litho worker…";
+  fb.textContent = "Connecting via Paramiko SSH, uploading headless S-Litho worker & syncing v6.6 core…";
   $("btnSshBootstrap").disabled = true;
   try {
     const res = await apiFetch("/api/ssh/bootstrap", {
@@ -461,9 +588,15 @@ async function runSshBootstrap() {
       body: JSON.stringify(readSshForm()),
     });
     updateTelemetryUI(res);
+    if (res.sync) updateSyncStatusUI({ ...res.sync, connected: true });
+    else await checkServerSyncStatus();
+    const syncPart = res.sync?.synced
+      ? ` · Synced v${res.sync.version || "6.6.0"} (${res.sync.local_hash8 || ""}) [${res.sync.remote_python_mode || "ready"}]`
+      : (res.sync?.error ? ` · Sync warning: ${res.sync.error}` : "");
     fb.className = "feedback-box mono ok";
-    fb.textContent = `Connected to ${res.host} as ${res.username}. Deployed & compiled ${res.remote_worker_path} (${res.slitho_python_version}) in ${res.latency_ms} ms.`;
+    fb.textContent = `Connected to ${res.host} as ${res.username}. Deployed & compiled ${res.remote_worker_path} (${res.slitho_python_version}) in ${res.latency_ms} ms${syncPart}.`;
     await refreshTemplates();
+    checkRemoteServerBatches({ silent: true, allowAutoPull: true });
   } catch (err) {
     fb.className = "feedback-box mono err";
     fb.textContent = `Bootstrap failed: ${err.message}`;
@@ -485,7 +618,10 @@ async function runSshTestOnly() {
       fb.className = "feedback-box mono ok";
       fb.textContent = `Connected to ${info.host} (${info.cpu_cores} cores, ${info.ram_available} free, ${info.latency_ms} ms).`;
       await refreshTemplates();
+      await checkServerSyncStatus();
+      checkRemoteServerBatches({ silent: true, allowAutoPull: true });
     } else {
+      updateSyncStatusUI({ connected: false, synced: false, error: info.error || "unreachable" });
       fb.className = "feedback-box mono err";
       fb.textContent = `Connection failed: ${info.error || "unreachable"}`;
     }
@@ -725,16 +861,34 @@ function updatePanels(panels) {
 function renderHotspots(metrics) {
   const strip = $("hotspotStrip");
   const hs = metrics?.hotspots || [];
+  const pills = [];
+  const clr = metrics?.min_wafer_clearance_nm;
+  if (clr !== null && clr !== undefined && Number.isFinite(Number(clr))) {
+    const clrVal = Number(clr);
+    if ((metrics.bridging_count || 0) > 0 || clrVal <= 0) {
+      pills.push(`<span class="hs-pill" title="Worst-corner inter-net wafer clearance is 0 nm (bridging short)">Min Wafer Clearance: 0.0 nm · BRIDGING</span>`);
+    } else if (clrVal < 25.0) {
+      pills.push(`<span class="hs-pill warn" title="Worst-corner inter-net wafer clearance is below the 25 nm guard margin">NEAR_BRIDGE_MARGIN · Min Wafer Clearance: ${escHtml(clrVal.toFixed(1))} nm</span>`);
+    } else {
+      pills.push(`<span class="hs-pill ok" title="Worst-corner inter-net Euclidean wafer clearance across process corners">Min Wafer Clearance: ${escHtml(clrVal.toFixed(1))} nm · LRC OK</span>`);
+    }
+  }
   if (!hs.length) {
-    strip.innerHTML = `<span class="hs-pill ok">PASS · Zero critical hotspots detected</span>`;
+    if (!pills.length) {
+      strip.innerHTML = `<span class="hs-pill ok">PASS · Zero critical hotspots detected</span>`;
+    } else {
+      pills.push(`<span class="hs-pill ok">PASS · Zero critical hotspots</span>`);
+      strip.innerHTML = pills.join("");
+    }
     return;
   }
-  strip.innerHTML = hs
-    .map(
-      (h) =>
-        `<span class="hs-pill" title="${escHtml(h.recommendation)}">${escHtml(h.kind)} · ${escHtml(h.error_nm)}nm @ (${escHtml(h.x_nm)}, ${escHtml(h.y_nm)}) — ${escHtml(h.recommendation)}</span>`
-    )
-    .join("");
+  for (const h of hs) {
+    const cls = h.kind === "NEAR_BRIDGE_MARGIN" ? "hs-pill warn" : "hs-pill";
+    pills.push(
+      `<span class="${cls}" title="${escHtml(h.recommendation)}">${escHtml(h.kind)} · ${escHtml(h.error_nm)}nm @ (${escHtml(h.x_nm)}, ${escHtml(h.y_nm)}) — ${escHtml(h.recommendation)}</span>`
+    );
+  }
+  strip.innerHTML = pills.join("");
 }
 
 function renderKpis(metrics, baselineMetrics = null, extra = {}) {
@@ -744,13 +898,18 @@ function renderKpis(metrics, baselineMetrics = null, extra = {}) {
   $("kpiPvb").textContent = `${metrics.pvband_pct.toFixed(1)}%`;
   $("kpiShots").textContent = `${metrics.mrc_shots} rects`;
 
+  const hasClr = metrics.min_wafer_clearance_nm !== null && metrics.min_wafer_clearance_nm !== undefined && Number.isFinite(Number(metrics.min_wafer_clearance_nm));
+  const clrVal = hasClr ? Number(metrics.min_wafer_clearance_nm) : null;
+  const clrTag = hasClr ? ` · Clr ${clrVal.toFixed(1)}nm` : "";
+
   if (baselineMetrics) {
     const scImp = extra.improvement_pct ?? 0;
     const epeImp = extra.epe_reduction_pct ?? 0;
     const pvbImp = extra.pvband_reduction_pct ?? 0;
 
-    $("kpiScoreDelta").textContent = `${baselineMetrics.composite_score.toFixed(1)} → ${metrics.composite_score.toFixed(1)} (${fmtDeltaPct(scImp, 1)})`;
-    $("kpiScoreDelta").className = "m-sub mono " + (scImp > 5 ? "good" : "warn");
+    $("kpiScoreDelta").textContent = `${baselineMetrics.composite_score.toFixed(1)} → ${metrics.composite_score.toFixed(1)} (${fmtDeltaPct(scImp, 1)})${clrTag}`;
+    const clrWarn = hasClr && clrVal < 25.0;
+    $("kpiScoreDelta").className = "m-sub mono " + (clrWarn ? (clrVal <= 0 ? "bad" : "warn") : (scImp > 5 ? "good" : "warn"));
 
     $("kpiEpeDelta").textContent = `Violations ${baselineMetrics.epe_violations} → ${metrics.epe_violations} (${fmtDeltaPct(epeImp, 1)})`;
     $("kpiEpeDelta").className = "m-sub mono " + (metrics.epe_violations <= baselineMetrics.epe_violations ? "good" : "bad");
@@ -765,10 +924,13 @@ function renderKpis(metrics, baselineMetrics = null, extra = {}) {
   } else {
     const topoFail = (metrics.bridging_count || 0) > 0 || (metrics.pinching_count || 0) > 0 || (metrics.sraf_print_count || 0) > 0;
     if (topoFail) {
-      $("kpiScoreDelta").textContent = `LRC FAIL (${metrics.bridging_count || 0} short, ${metrics.pinching_count || 0} open)`;
+      $("kpiScoreDelta").textContent = `LRC FAIL (${metrics.bridging_count || 0} short, ${metrics.pinching_count || 0} open)${clrTag}`;
       $("kpiScoreDelta").className = "m-sub mono bad";
+    } else if (hasClr && clrVal < 25.0) {
+      $("kpiScoreDelta").textContent = `NEAR BRIDGE · Clr ${clrVal.toFixed(1)}nm`;
+      $("kpiScoreDelta").className = "m-sub mono warn";
     } else {
-      $("kpiScoreDelta").textContent = metrics.passed_spec ? "PASS SPEC · LRC OK" : "Needs OPC · LRC OK";
+      $("kpiScoreDelta").textContent = (metrics.passed_spec ? "PASS SPEC · LRC OK" : "Needs OPC · LRC OK") + clrTag;
       $("kpiScoreDelta").className = "m-sub mono " + (metrics.passed_spec ? "good" : "warn");
     }
     $("kpiEpeDelta").textContent = `Violations: ${metrics.epe_violations} (≤${metrics.epe_spec_nm}nm)`;
@@ -1589,7 +1751,24 @@ function bindEvents() {
       if ($("rulerReadout")) $("rulerReadout").textContent = "Drag across any gate for CD Cutline (nm)";
     };
   }
-  if ($("btnCheckRemoteBatches")) $("btnCheckRemoteBatches").onclick = checkRemoteServerBatches;
+  if ($("btnCheckRemoteBatches")) $("btnCheckRemoteBatches").onclick = () => checkRemoteServerBatches({ silent: false, allowAutoPull: false });
+  if ($("btnPullAllCompleted")) $("btnPullAllCompleted").onclick = pullAllCompletedServerBatches;
+  if ($("chkAutoPullCompleted")) $("chkAutoPullCompleted").onchange = saveUserPrefs;
+  if ($("btnSyncServerCore")) $("btnSyncServerCore").onclick = () => syncServerCoreNow(false);
+  if ($("btnBootstrapServerVenv")) $("btnBootstrapServerVenv").onclick = () => syncServerCoreNow(true);
+  if ($("btnBatchSyncNow")) $("btnBatchSyncNow").onclick = () => syncServerCoreNow(false);
+  ["serverSyncBadge", "batchSyncBadge"].forEach((id) => {
+    const el = $(id);
+    if (el) {
+      el.onclick = () => {
+        if (state.serverSyncInfo && state.serverSyncInfo.connected && !state.serverSyncInfo.synced) {
+          syncServerCoreNow(false);
+        }
+      };
+    }
+  });
+  if ($("notifyChannel")) $("notifyChannel").onchange = syncNotifyChannelVisibility;
+  if ($("btnClearNotifySecrets")) $("btnClearNotifySecrets").onclick = clearNotifySecrets;
   $("btnEngineLocal").onclick = () => setEngineMode("local");
   $("btnEngineSlitho").onclick = () => setEngineMode("slitho");
   if ($("btnModeSimple")) $("btnModeSimple").onclick = () => setUiMode("simple");
@@ -1686,7 +1865,7 @@ function bindEvents() {
   if ($("expPresetSelect")) {
     $("expPresetSelect").onchange = (e) => applyExposurePreset(e.target.value);
   }
-  ["optSourceType", "optSigmaOut", "optSigmaIn", "optPoleAngle", "optSourceRot", "optPolarization", "optWavelength", "optNA", "optImmersion", "optDose", "optDefocus", "optDoseDelta", "optWindow", "optEpeSpec", "optTemplateSlo", "batchItersInput", "batchHoursInput", "batchEngineSelect", "batchAutoExposure", "batchUsePlaybook"].forEach((id) => {
+  ["optSourceType", "optSigmaOut", "optSigmaIn", "optPoleAngle", "optSourceRot", "optPolarization", "optWavelength", "optNA", "optImmersion", "optDose", "optDefocus", "optDoseDelta", "optWindow", "optEpeSpec", "optTemplateSlo", "batchItersInput", "batchHoursInput", "batchEngineSelect", "batchEvalCornersMode", "batchAutoExposure", "batchUsePlaybook"].forEach((id) => {
     const el = $(id);
     if (el) {
       el.addEventListener("input", () => { drawPupilCanvas(); refreshExposureLabels(); saveUserPrefs(); });
@@ -1697,6 +1876,7 @@ function bindEvents() {
 
   // Overnight Batch Queue
   if ($("batchFilesInput")) $("batchFilesInput").onchange = uploadBatchFiles;
+  if ($("btnBatchCleanQueue")) $("btnBatchCleanQueue").onclick = cleanBatchQueue;
   if ($("btnBatchSelBuiltins")) $("btnBatchSelBuiltins").onclick = () => setBatchSelection("builtins");
   if ($("btnBatchSelIccad")) $("btnBatchSelIccad").onclick = selectAllIccadForBatch;
   if ($("btnBatchSelAll")) $("btnBatchSelAll").onclick = () => setBatchSelection("all");
@@ -1705,7 +1885,12 @@ function bindEvents() {
   if ($("btnBatchPause")) $("btnBatchPause").onclick = () => controlBatch("pause");
   if ($("btnBatchResume")) $("btnBatchResume").onclick = () => controlBatch("resume");
   if ($("btnBatchStop")) $("btnBatchStop").onclick = () => controlBatch("stop");
-  if ($("btnRefreshBatches")) $("btnRefreshBatches").onclick = loadBatchArchive;
+  if ($("btnRefreshBatches")) {
+    $("btnRefreshBatches").onclick = () => {
+      loadBatchArchive();
+      if (state.serverOnline) checkRemoteServerBatches({ silent: true, allowAutoPull: false });
+    };
+  }
 
   initViewportRulers();
   if ($("simpleFileInput")) {
@@ -2048,12 +2233,12 @@ async function checkForUpdates(manual = false) {
       if (manual) {
         const msg = $("opMessage");
         if (res && res.offline) {
-          if (msg) msg.textContent = `Offline mode — could not reach GitHub Releases to check for updates (current: v${res.current_version || "6.5.0"}).`;
+          if (msg) msg.textContent = `Offline mode — could not reach GitHub Releases to check for updates (current: v${res.current_version || "6.6.0"}).`;
         } else {
-          if (msg) msg.textContent = `You're up to date on AutoLitho Studio v${(res && res.current_version) || "6.5.0"} (latest on GitHub).`;
+          if (msg) msg.textContent = `You're up to date on AutoLitho Studio v${(res && res.current_version) || "6.6.0"} (latest on GitHub).`;
         }
         if (verBtn) {
-          verBtn.title = res && res.offline ? "Offline — could not check GitHub" : `Up to date (v${(res && res.current_version) || "6.5.0"})`;
+          verBtn.title = res && res.offline ? "Offline — could not check GitHub" : `Up to date (v${(res && res.current_version) || "6.6.0"})`;
         }
       }
     }
@@ -2334,6 +2519,7 @@ function renderCompactResults(data) {
             <tr><td class="muted-xs">Mean / Max EPE</td><td class="mono">${bm.epe_mean_nm.toFixed(1)} → <strong>${om.epe_mean_nm.toFixed(1)} nm</strong> (max ${om.epe_max_nm.toFixed(0)} nm)</td></tr>
             <tr><td class="muted-xs">L2 Pattern Error</td><td class="mono">${bm.l2_pct.toFixed(2)}% → <strong>${om.l2_pct.toFixed(2)}%</strong></td></tr>
             <tr><td class="muted-xs">PVBand (Focus/Dose)</td><td class="mono">${bm.pvband_pct.toFixed(1)}% → <strong>${om.pvband_pct.toFixed(1)}%</strong></td></tr>
+            ${om.min_wafer_clearance_nm != null ? `<tr><td class="muted-xs">Min Wafer Clearance</td><td class="mono"><strong>${Number(om.min_wafer_clearance_nm).toFixed(1)} nm</strong>${Number(om.min_wafer_clearance_nm) < 25 ? " (near-bridge)" : " (OK)"}</td></tr>` : ""}
             <tr><td class="muted-xs">Mask Rects (MRC)</td><td class="mono">${escHtml(om.mrc_shots)} rects</td></tr>
           </tbody>
         </table>
@@ -3216,16 +3402,155 @@ function renderBatchChecklist(preselectIds = null) {
     ["isolated_bar", "h_bar_pullback", "l_bend_elbow", "t_junction"].forEach((id) => prevChecked.add(id));
   }
   host.innerHTML = state.layouts
-    .map(
-      (l) => `<div class="batch-chk-item">
+    .map((l) => {
+      const nRects = Number(l.feature_count ?? (Array.isArray(l.rects) ? l.rects.length : 0));
+      const emptyBadge = nRects <= 0 ? ` <span style="color:#fcd34d;">(0 shapes)</span>` : ` <span class="muted-xs">(${nRects})</span>`;
+      return `<div class="batch-chk-item">
         <label><input type="checkbox" class="batch-lay-chk" value="${escHtml(l.id)}" ${prevChecked.has(l.id) ? "checked" : ""} />
-        <span>${escHtml(l.name)}</span></label>
+        <span>${escHtml(l.name)}${emptyBadge}</span></label>
         <span class="mono muted-xs">${l.is_custom ? "CUSTOM" : "BUILT-IN"}</span>
-      </div>`
-    )
+      </div>`;
+    })
     .join("");
   host.querySelectorAll(".batch-lay-chk").forEach((c) => (c.onchange = updateBatchSelectedCount));
   updateBatchSelectedCount();
+}
+
+function _canonicalLayoutStem(nameOrId) {
+  return String(nameOrId || "")
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/(_opt|opt|_copy|copy|_pulled|pulled|_[0-9a-f]{6,}|_\d{8,})$/g, "")
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+}
+
+function cleanBatchQueue() {
+  const boxes = Array.from(document.querySelectorAll(".batch-lay-chk:checked"));
+  let removedEmpty = 0;
+  let removedDups = 0;
+  let removedNonClips = 0;
+  const seenStems = new Set();
+
+  for (const box of boxes) {
+    const lay = state.layouts.find((l) => l.id === box.value);
+    const nRects = lay ? Number(lay.feature_count ?? (Array.isArray(lay.rects) ? lay.rects.length : 0)) : 0;
+    if (!lay || nRects <= 0) {
+      box.checked = false;
+      removedEmpty += 1;
+      continue;
+    }
+    const nameLow = String(lay.name || lay.id || "").toLowerCase();
+    // Filter out pulled optimized *_opt masks when cleaning a raw-clip overnight queue
+    if (/_opt\b/.test(nameLow) || /\bsrv_batch_/.test(nameLow)) {
+      box.checked = false;
+      removedNonClips += 1;
+      continue;
+    }
+    const stem = _canonicalLayoutStem(lay.name || lay.id);
+    if (stem && seenStems.has(stem)) {
+      box.checked = false;
+      removedDups += 1;
+      continue;
+    }
+    if (stem) seenStems.add(stem);
+  }
+  updateBatchSelectedCount();
+  const kept = document.querySelectorAll(".batch-lay-chk:checked").length;
+  const totalRemoved = removedEmpty + removedDups + removedNonClips;
+  if ($("batchFormMsg")) {
+    $("batchFormMsg").textContent = totalRemoved > 0
+      ? `Queue cleaned: removed ${removedDups} duplicate(s), ${removedEmpty} empty (0-shape), and ${removedNonClips} non-clip artifact(s) (${kept} unique clip(s) kept).`
+      : `Queue already clean — 0 duplicates and 0 empty layouts (${kept} clip(s) selected).`;
+  }
+}
+
+function syncNotifyChannelVisibility() {
+  const ch = $("notifyChannel")?.value || "none";
+  const map = {
+    discord_webhook: "notifyFieldsDiscord",
+    ntfy: "notifyFieldsNtfy",
+    telegram: "notifyFieldsTelegram",
+    webhook_json: "notifyFieldsWebhook",
+    smtp: "notifyFieldsSmtp",
+  };
+  Object.values(map).forEach((id) => $(id)?.classList.add("hidden"));
+  if (map[ch]) $(map[ch])?.classList.remove("hidden");
+}
+
+function clearNotifySecrets() {
+  ["notifyDiscordUrl", "notifyNtfyTopic", "notifyNtfyUrl", "notifyNtfyToken", "notifyTgToken", "notifyTgChatId", "notifyWebhookUrl", "notifyWebhookToken", "notifySmtpHost", "notifySmtpUser", "notifySmtpPass", "notifySmtpTo"].forEach((id) => {
+    const el = $(id);
+    if (el) el.value = "";
+  });
+  if ($("notifyChannel")) $("notifyChannel").value = "none";
+  syncNotifyChannelVisibility();
+  if ($("notifyStatusHint")) $("notifyStatusHint").textContent = "Cleared all notification credentials from RAM.";
+}
+
+function _validateHttpsUrlClient(raw, label) {
+  const s = String(raw || "").trim();
+  if (!s) throw new Error(`${label} is required.`);
+  let u;
+  try {
+    u = new URL(s);
+  } catch (_) {
+    throw new Error(`${label} is not a valid URL.`);
+  }
+  if (u.protocol !== "https:") {
+    throw new Error(`${label} must use https:// (insecure http:// URLs are blocked).`);
+  }
+  const host = (u.hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
+  const isPrivateV4 = /^(?:10\.|127\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|0\.)/.test(host);
+  if (!host || host === "localhost" || host === "::1" || host.endsWith(".local") || isPrivateV4) {
+    throw new Error(`${label} cannot target localhost or private LAN addresses.`);
+  }
+  return s;
+}
+
+function buildNotifyPayloadFromUI() {
+  const ch = $("notifyChannel")?.value || "none";
+  if (!ch || ch === "none") return null;
+  if (ch === "discord_webhook") {
+    const url = _validateHttpsUrlClient($("notifyDiscordUrl")?.value, "Discord Webhook URL");
+    return { channel: "discord_webhook", webhook_url: url };
+  }
+  if (ch === "ntfy") {
+    const rawUrl = ($("notifyNtfyUrl")?.value || "").trim();
+    const topic = ($("notifyNtfyTopic")?.value || "").trim();
+    const token = ($("notifyNtfyToken")?.value || "").trim();
+    const out = { channel: "ntfy" };
+    if (rawUrl) out.url = _validateHttpsUrlClient(rawUrl, "ntfy HTTPS URL");
+    else if (topic) out.topic = topic;
+    else throw new Error("Enter an ntfy topic name or custom https:// URL.");
+    if (token) out.token = token;
+    return out;
+  }
+  if (ch === "telegram") {
+    const bot_token = ($("notifyTgToken")?.value || "").trim();
+    const chat_id = ($("notifyTgChatId")?.value || "").trim();
+    if (!bot_token || !chat_id) throw new Error("Telegram requires both Bot Token and Chat ID.");
+    return { channel: "telegram", bot_token, chat_id };
+  }
+  if (ch === "webhook_json") {
+    const webhook_url = _validateHttpsUrlClient($("notifyWebhookUrl")?.value, "Webhook HTTPS URL");
+    const bearer_token = ($("notifyWebhookToken")?.value || "").trim();
+    const out = { channel: "webhook_json", webhook_url };
+    if (bearer_token) out.bearer_token = bearer_token;
+    return out;
+  }
+  if (ch === "smtp") {
+    const smtp_host = ($("notifySmtpHost")?.value || "").trim();
+    const smtp_port = parseInt($("notifySmtpPort")?.value || "587", 10);
+    const smtp_user = ($("notifySmtpUser")?.value || "").trim();
+    const smtp_password = $("notifySmtpPass")?.value || "";
+    const to_email = ($("notifySmtpTo")?.value || "").trim();
+    if (!smtp_host || !smtp_user || !smtp_password || !to_email) {
+      throw new Error("SMTP requires host, username, app password, and recipient email.");
+    }
+    return { channel: "smtp", smtp_host, smtp_port, smtp_user, smtp_password, to_email };
+  }
+  return null;
 }
 
 function updateBatchSelectedCount() {
@@ -3307,31 +3632,54 @@ async function startOvernightBatch() {
   const layoutIds = Array.from(document.querySelectorAll(".batch-lay-chk:checked")).map((c) => c.value);
   const solvers = Array.from(document.querySelectorAll(".batch-solver-chk:checked")).map((c) => c.value);
   const engineSel = $("batchEngineSelect")?.value || "local";
+  const evalCorners = ($("batchEvalCornersMode")?.value || "full_3corner") !== "fast_nominal";
   const msg = $("batchFormMsg");
   const startBtn = $("btnBatchStart");
   if (!layoutIds.length) { msg.textContent = "Select at least one mask layout first."; return; }
-  if (!solvers.length && engineSel !== "remote_detached") { msg.textContent = "Select at least one solver first."; return; }
+  if (!solvers.length) { msg.textContent = "Select at least one solver first."; return; }
+
+  let notifyPayload = null;
+  if (engineSel === "remote_detached") {
+    try {
+      notifyPayload = buildNotifyPayloadFromUI();
+    } catch (err) {
+      msg.textContent = `Notification config error: ${err.message}`;
+      return;
+    }
+  }
 
   if (startBtn) startBtn.disabled = true;
   try {
-    // Detached Remote Linux Server mode (close laptop and leave the server running all night!)
+    // Detached Remote Linux Server mode (auto-syncs v6.6 bundle, supports full multi-solver matrix & close-laptop overnight run!)
     if (engineSel === "remote_detached") {
-      msg.textContent = "Uploading masks & launching detached nohup daemon (Mirjalili GWO on S-Litho) on remote Linux server…";
-      const res = await apiFetch("/api/batch/remote/start", {
+      msg.textContent = `Checking server SHA-256 sync, uploading ${layoutIds.length} mask(s) × ${solvers.length} solver(s), and launching detached Linux daemon…`;
+      const res = await apiFetch("/api/batch/server/start", {
         method: "POST",
         body: JSON.stringify({
           name: $("batchNameInput")?.value.trim() || "Server Overnight Run",
           layout_ids: layoutIds,
-          solvers: ["gwo_opc"],
+          solvers,
           engine_mode: "slitho",
           iterations: parseInt($("batchItersInput")?.value || "60", 10),
           max_hours: parseFloat($("batchHoursInput")?.value || "8"),
           auto_exposure_per_mask: Boolean($("batchAutoExposure")?.checked),
+          evaluate_corners: evalCorners,
           optics: readOpticsOverride(),
+          notify: notifyPayload,
         }),
       });
+      if (res.sync_hash8) {
+        updateSyncStatusUI({
+          connected: true,
+          synced: true,
+          version: "6.6.0",
+          local_hash8: res.sync_hash8,
+          remote_python_mode: res.remote_python_mode || state.serverSyncInfo?.remote_python_mode || "unknown",
+          changed_files: [],
+        });
+      }
       msg.textContent = res.note;
-      await checkRemoteServerBatches();
+      await checkRemoteServerBatches({ silent: false, allowAutoPull: false });
       return;
     }
 
@@ -3346,6 +3694,7 @@ async function startOvernightBatch() {
         max_hours: parseFloat($("batchHoursInput")?.value || "8"),
         use_playbook: Boolean($("batchUsePlaybook")?.checked),
         auto_exposure_per_mask: Boolean($("batchAutoExposure")?.checked),
+        evaluate_corners: evalCorners,
         optics: readOpticsOverride(),
       }),
     });
@@ -3353,7 +3702,8 @@ async function startOvernightBatch() {
     renderBatchState(res.batch);
     startBatchPolling(res.batch.batch_id);
     loadBatchArchive();
-    msg.textContent = `Overnight batch started (${res.batch.items.length} total jobs). Safe to leave running!`;
+    const skipTxt = res.skipped_empty_layouts?.length ? ` (${res.skipped_empty_layouts.length} empty skipped)` : "";
+    msg.textContent = `Overnight batch started (${res.batch.items.length} total jobs${skipTxt}). Safe to leave running!`;
   } catch (err) {
     msg.textContent = engineSel === "remote_detached"
       ? `Detached server launch error: ${err.message}`
@@ -3363,71 +3713,155 @@ async function startOvernightBatch() {
   }
 }
 
-async function checkRemoteServerBatches() {
+async function pullAllCompletedServerBatches() {
+  const btn = $("btnPullAllCompleted");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Pulling…";
+  }
+  try {
+    const res = await apiFetch("/api/batch/remote/pull-all", {
+      method: "POST",
+      body: JSON.stringify({ include_running: false, force: false }),
+    });
+    $("unpulledBanner")?.classList.add("hidden");
+    await loadBatchArchive();
+    if (res.pulled_count > 0) {
+      const firstId = res.pulled[0]?.batch_id;
+      if (firstId) {
+        try {
+          const detail = await apiFetch(`/api/batch/${encodeURIComponent(firstId)}`);
+          renderBatchState(detail.batch);
+        } catch (_) {}
+      }
+      if ($("batchFormMsg")) {
+        $("batchFormMsg").textContent = `Auto-pulled ${res.pulled_count} completed campus server batch(es) into Saved Overnight Runs Archive!`;
+      }
+      notifyRunFinished(
+        "Campus Server Results Pulled",
+        `Downloaded ${res.pulled_count} completed overnight batch(es) with Native S-Litho reports & .GDS masks.`
+      );
+    } else if ($("batchFormMsg")) {
+      $("batchFormMsg").textContent = "All completed campus server batches are already pulled locally.";
+    }
+    await checkRemoteServerBatches({ silent: true, allowAutoPull: false });
+  } catch (err) {
+    if ($("batchFormMsg")) $("batchFormMsg").textContent = `Auto-pull error: ${err.message}`;
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Pull All Completed Now";
+    }
+  }
+}
+
+async function checkRemoteServerBatches(opts = {}) {
+  const silent = Boolean(opts && opts.silent);
+  const allowAutoPull = Boolean(opts && opts.allowAutoPull);
   const box = $("remoteBatchBox");
-  if (!box) return;
-  box.classList.remove("hidden");
-  box.innerHTML = `<div class="feedback-box mono muted-xs">Checking detached overnight daemons on remote Linux server…</div>`;
+  const banner = $("unpulledBanner");
+  if (box && !silent) {
+    box.classList.remove("hidden");
+    box.innerHTML = `<div class="feedback-box mono muted-xs">Checking detached overnight daemons on remote Linux server…</div>`;
+  }
   try {
     const res = await apiFetch("/api/batch/remote/list");
     if (!res.ok) {
-      box.innerHTML = `<div class="feedback-box mono err">Off-campus or unreachable: ${escHtml(res.error || "connect on campus Wi-Fi")}</div>`;
-      return;
+      banner?.classList.add("hidden");
+      if (box && !silent) {
+        box.innerHTML = `<div class="feedback-box mono err">Off-campus or unreachable: ${escHtml(res.error || "connect on campus Wi-Fi")}</div>`;
+      }
+      return res;
     }
+
+    const unpulledCount = Number(res.unpulled_completed_count || 0);
+    if (unpulledCount > 0) {
+      if (allowAutoPull && $("chkAutoPullCompleted")?.checked && !state.autoPullAttempted) {
+        state.autoPullAttempted = true;
+        await pullAllCompletedServerBatches();
+        return res;
+      }
+      if (banner) {
+        banner.classList.remove("hidden");
+        if ($("unpulledBannerText")) {
+          $("unpulledBannerText").textContent = `${unpulledCount} completed campus server batch${unpulledCount > 1 ? "es" : ""} ready to pull locally!`;
+        }
+      }
+    } else {
+      banner?.classList.add("hidden");
+    }
+
+    if (!box) return res;
     const list = res.batches || [];
     if (!list.length) {
-      box.innerHTML = `<div class="feedback-box mono muted-xs">No detached server overnight runs found in ~/autolitho/batches/ yet.</div>`;
-      return;
+      if (!silent) {
+        box.innerHTML = `<div class="feedback-box mono muted-xs">No detached server overnight runs found in ~/autolitho/batches/ yet.</div>`;
+      }
+      return res;
     }
-    box.innerHTML = list
-      .map((b) => {
-        const done = (b.items || []).filter((i) => i.status === "done").length;
-        return `<div class="ledger-row ${b.daemon_alive ? "kept" : ""}" style="margin-bottom:6px;">
-          <div class="ledger-top">
-            <span class="ledger-act">[SERVER PID ${escHtml(b.pid)}] ${escHtml(b.name)}</span>
-            <div class="btn-row">
-              <span class="ledger-tag ${b.daemon_alive ? "tag-ok" : "tag-rev"}">${b.daemon_alive ? "RUNNING ON LINUX" : escHtml(String(b.status || "DONE").toUpperCase())}</span>
-              <button class="btn btn-primary btn-xs" data-pull-rem="${escHtml(b.batch_id)}" title="Download state, CSV &amp; all .GDS masks from Linux server directly into AutoLitho Studio">Pull &amp; Open in App</button>
-              ${b.daemon_alive ? `<button class="btn btn-subtle btn-xs" data-stop-rem="${escHtml(b.batch_id)}">Stop Safely</button>` : ""}
+    if (!silent || !box.classList.contains("hidden")) {
+      box.classList.remove("hidden");
+      box.innerHTML = list
+        .map((b) => {
+          const done = (b.items || []).filter((i) => i.status === "done").length;
+          const skipped = (b.items || []).filter((i) => i.status === "skipped").length;
+          const rtBadge = b.runtime_mode === "full_parity"
+            ? `<span class="ledger-tag tag-ok">FULL PARITY</span>`
+            : (b.runtime_mode === "stdlib_fallback" ? `<span class="ledger-tag tag-skip">STDLIB</span>` : "");
+          const pulledTag = b.pulled_locally ? `<span class="ledger-tag tag-ok">PULLED ✓</span>` : "";
+          return `<div class="ledger-row ${b.daemon_alive ? "kept" : ""}" style="margin-bottom:6px;">
+            <div class="ledger-top">
+              <span class="ledger-act">[SERVER PID ${escHtml(b.pid)}] ${escHtml(b.name)}</span>
+              <div class="btn-row">
+                ${rtBadge}${pulledTag}
+                <span class="ledger-tag ${b.daemon_alive ? "tag-ok" : "tag-rev"}">${b.daemon_alive ? "RUNNING ON LINUX" : escHtml(String(b.status || "DONE").toUpperCase())}</span>
+                <button class="btn btn-primary btn-xs" data-pull-rem="${escHtml(b.batch_id)}" title="Download state, CSV &amp; all .GDS masks from Linux server directly into AutoLitho Studio">${b.pulled_locally ? "Re-Pull" : "Pull &amp; Open in App"}</button>
+                ${b.daemon_alive ? `<button class="btn btn-subtle btn-xs" data-stop-rem="${escHtml(b.batch_id)}">Stop Safely</button>` : ""}
+              </div>
             </div>
-          </div>
-          <div class="ledger-sub">${escHtml(b.host)} · ${done}/${(b.items || []).length} masks done · ${escHtml(b.elapsed_sec)}s · ~/autolitho/batches/${escHtml(b.batch_id)}/</div>
-        </div>`;
-      })
-      .join("");
-    box.querySelectorAll("[data-pull-rem]").forEach((btn) => {
-      btn.onclick = async () => {
-        const bid = btn.dataset.pullRem;
-        btn.disabled = true;
-        btn.textContent = "Pulling…";
-        try {
-          const pulled = await apiFetch(`/api/batch/remote/${encodeURIComponent(bid)}/pull`, { method: "POST" });
-          renderBatchState(pulled.batch);
-          await loadBatchArchive();
-          if ($("batchFormMsg")) {
-            $("batchFormMsg").textContent = `Pulled server batch '${bid}' (${pulled.pulled_gds.length} .GDS masks) into AutoLitho! Click Morning HTML Report, .ZIP, or Load in Work below.`;
+            <div class="ledger-sub">${escHtml(b.host)} · ${done}/${(b.items || []).length} masks done${skipped ? ` (${skipped} skipped)` : ""} · ${escHtml(b.elapsed_sec)}s · ~/autolitho/batches/${escHtml(b.batch_id)}/</div>
+          </div>`;
+        })
+        .join("");
+      box.querySelectorAll("[data-pull-rem]").forEach((btn) => {
+        btn.onclick = async () => {
+          const bid = btn.dataset.pullRem;
+          btn.disabled = true;
+          btn.textContent = "Pulling…";
+          try {
+            const pulled = await apiFetch(`/api/batch/remote/${encodeURIComponent(bid)}/pull`, { method: "POST" });
+            renderBatchState(pulled.batch);
+            await loadBatchArchive();
+            if ($("batchFormMsg")) {
+              $("batchFormMsg").textContent = `Pulled server batch '${bid}' (${pulled.pulled_gds.length} .GDS masks, ${pulled.batch.metrics_source || "native"}) into AutoLitho! Click Morning HTML Report, .ZIP, or Load in Work below.`;
+            }
+            btn.textContent = "Pulled ✓";
+            await checkRemoteServerBatches({ silent: true, allowAutoPull: false });
+          } catch (err) {
+            if ($("batchFormMsg")) $("batchFormMsg").textContent = `Pull failed: ${err.message}`;
+            btn.textContent = "Pull & Open in App";
+          } finally {
+            btn.disabled = false;
           }
-          btn.textContent = "Pulled ✓";
-        } catch (err) {
-          if ($("batchFormMsg")) $("batchFormMsg").textContent = `Pull failed: ${err.message}`;
-          btn.textContent = "Pull & Open in App";
-        } finally {
-          btn.disabled = false;
-        }
-      };
-    });
-    box.querySelectorAll("[data-stop-rem]").forEach((btn) => {
-      btn.onclick = async () => {
-        try {
-          await apiFetch(`/api/batch/remote/${encodeURIComponent(btn.dataset.stopRem)}/stop`, { method: "POST" });
-          await checkRemoteServerBatches();
-        } catch (err) {
-          if ($("batchFormMsg")) $("batchFormMsg").textContent = `Remote stop failed: ${err.message}`;
-        }
-      };
-    });
+        };
+      });
+      box.querySelectorAll("[data-stop-rem]").forEach((btn) => {
+        btn.onclick = async () => {
+          try {
+            await apiFetch(`/api/batch/remote/${encodeURIComponent(btn.dataset.stopRem)}/stop`, { method: "POST" });
+            await checkRemoteServerBatches({ silent: false, allowAutoPull: false });
+          } catch (err) {
+            if ($("batchFormMsg")) $("batchFormMsg").textContent = `Remote stop failed: ${err.message}`;
+          }
+        };
+      });
+    }
+    return res;
   } catch (err) {
-    box.innerHTML = `<div class="feedback-box mono err">Remote check error: ${escHtml(err.message)}</div>`;
+    if (box && !silent) {
+      box.innerHTML = `<div class="feedback-box mono err">Remote check error: ${escHtml(err.message)}</div>`;
+    }
+    return null;
   }
 }
 
@@ -3480,10 +3914,15 @@ function renderBatchState(b) {
   if (!b) return;
   state.activeBatchId = b.batch_id;
   const items = b.items || [];
-  const done = items.filter((i) => i.status === "done" || i.status === "failed").length;
+  const done = items.filter((i) => i.status === "done" || i.status === "failed" || i.status === "skipped").length;
+  const skippedCnt = items.filter((i) => i.status === "skipped").length;
   const pct = items.length ? Math.round((100 * done) / items.length) : 0;
   if ($("batchProgBar")) $("batchProgBar").style.width = `${pct}%`;
-  if ($("batchActiveTag")) $("batchActiveTag").textContent = `${b.name} · ${String(b.status || "").toUpperCase()} (${done}/${items.length})`;
+  const msrcTag = String(b.metrics_source || "").startsWith("native_slitho")
+    ? " · Native S-Litho"
+    : (b.pulled_from_server ? " · Legacy Preview" : "");
+  const skipLbl = skippedCnt ? ` (${skippedCnt} skipped)` : "";
+  if ($("batchActiveTag")) $("batchActiveTag").textContent = `${b.name} · ${String(b.status || "").toUpperCase()} (${done}/${items.length}${skipLbl})${msrcTag}`;
 
   const avgPer = done > 0 ? (b.elapsed_sec || 0) / done : 0;
   const remSec = Math.round(avgPer * Math.max(0, items.length - done));
@@ -3518,13 +3957,23 @@ function renderBatchState(b) {
   body.innerHTML = items
     .map((it, idx) => {
       const stStr = String(it.status || "pending");
-      const cls = stStr === "done" ? "tag-ok" : (stStr === "failed" ? "tag-rev" : "");
+      const cls = stStr === "done" ? "tag-ok" : (stStr === "failed" ? "tag-rev" : (stStr === "skipped" ? "tag-skip" : ""));
+      if (stStr === "skipped") {
+        return `<tr style="opacity:0.75;">
+          <td class="mono">${idx + 1}</td>
+          <td>${escHtml(it.layout_name)}</td>
+          <td class="mono">${escHtml(it.solver)}</td>
+          <td><span class="ledger-tag tag-skip" title="${escHtml(it.error || "Skipped")}">SKIPPED</span></td>
+          <td colspan="5" class="mono muted-xs">${escHtml(it.error || "Skipped (empty or unsupported)")}</td>
+        </tr>`;
+      }
+      const clrHint = it.min_wafer_clearance_nm != null ? ` title="Min Wafer Clearance: ${escHtml(Number(it.min_wafer_clearance_nm).toFixed(1))} nm"` : "";
       return `<tr>
         <td class="mono">${idx + 1}</td>
         <td>${escHtml(it.layout_name)}</td>
         <td class="mono">${escHtml(it.solver)}</td>
         <td><span class="ledger-tag ${cls}">${escHtml(stStr.toUpperCase())}</span></td>
-        <td class="mono">${hasVal(it.opt_score) ? `${escHtml(it.base_score)}→<strong>${escHtml(it.opt_score)}</strong>` : "—"}</td>
+        <td class="mono"${clrHint}>${hasVal(it.opt_score) ? `${escHtml(it.base_score)}→<strong>${escHtml(it.opt_score)}</strong>` : "—"}</td>
         <td class="mono">${hasVal(it.improvement_pct) ? fmtDeltaPct(it.improvement_pct, 1) : "—"}</td>
         <td class="mono">${hasVal(it.opt_epe_nm) ? `${escHtml(it.opt_epe_nm)} nm` : "—"}</td>
         <td class="mono">${hasVal(it.runtime_sec) ? `${escHtml(it.runtime_sec)}s` : "—"}</td>
@@ -3573,16 +4022,21 @@ async function loadBatchArchive() {
     host.innerHTML = items
       .map((b) => {
         const encBid = encodeURIComponent(b.batch_id);
+        const msrcTag = String(b.metrics_source || "").startsWith("native_slitho")
+          ? `<span class="ledger-tag tag-ok">Native S-Litho</span>`
+          : (b.pulled_from_server ? `<span class="ledger-tag tag-rev">Legacy Preview</span>` : "");
+        const skipTxt = b.skipped_items ? ` · ${escHtml(b.skipped_items)} skipped` : "";
         return `<div class="ledger-row ${b.status === "completed" ? "kept" : "reverted"}">
           <div class="ledger-top">
             <span class="ledger-act">${escHtml(b.name)}</span>
             <div class="btn-row">
+              ${msrcTag}
               <button class="btn btn-subtle btn-xs" data-view-batch="${escHtml(b.batch_id)}">Inspect</button>
               <a class="btn btn-subtle btn-xs" href="/api/batch/${encBid}/report" target="_blank">Morning Report</a>
               <a class="btn btn-subtle btn-xs" href="/api/batch/${encBid}/zip" download>.ZIP</a>
             </div>
           </div>
-          <div class="ledger-sub">${escHtml(b.created_at)} · ${escHtml(b.engine_mode)} · ${escHtml(b.completed_items)}/${escHtml(b.total_items)} done · ${escHtml(String(b.status || "").toUpperCase())}</div>
+          <div class="ledger-sub">${escHtml(b.created_at)} · ${escHtml(b.engine_mode)} · ${escHtml(b.completed_items)}/${escHtml(b.total_items)} done${skipTxt} · ${escHtml(String(b.status || "").toUpperCase())}</div>
         </div>`;
       })
       .join("");

@@ -184,11 +184,11 @@ def test_dpi_proof_maximize_persistence() -> None:
 
 
 def test_instant_startup_and_frontend_hardening() -> None:
-    """Verify zero broken-image icons on cold start, parallel non-blocking preview, escHtml XSS guard & v6.5.0 UI."""
+    """Verify zero broken-image icons on cold start, parallel non-blocking preview, escHtml XSS guard & v6.6.0 UI."""
     html_src = (REPO / "frontend" / "index.html").read_text(encoding="utf-8")
     js_src = (REPO / "frontend" / "app.js").read_text(encoding="utf-8")
 
-    assert 'class="wm-ver' in html_src and '>6.5.0</' in html_src, "Stale version badge in frontend/index.html"
+    assert 'class="wm-ver' in html_src and '>6.6.0</' in html_src, "Stale version badge in frontend/index.html"
     assert 'id="btnUpdateAvailable"' in html_src and 'id="btnVerCheck"' in html_src, "Missing topbar update checker controls"
     for img_id in ("imgTarget", "imgMask", "imgWafer", "imgError"):
         m = re.search(rf'<img[^>]*id="{img_id}"[^>]*>', html_src)
@@ -198,22 +198,35 @@ def test_instant_startup_and_frontend_hardening() -> None:
         assert 'src=""' not in tag
 
     assert "const escHtml =" in js_src, "Missing escHtml XSS sanitizer in frontend/app.js"
-    assert 'const PREFS_KEY = "autolitho_prefs_v65";' in js_src
+    assert 'const PREFS_KEY = "autolitho_prefs_v66";' in js_src
     # Verify init() starts runManualSim in parallel BEFORE awaiting probeServer
     init_block = js_src.split("async function init()", 1)[1].split("init();", 1)[0]
     sim_pos = init_block.find("runManualSim({}, true, true)")
     probe_pos = init_block.find("probeServer()")
     assert sim_pos != -1 and probe_pos != -1 and sim_pos < probe_pos, "init() must kick off instant local preview before probeServer()"
     assert "await probeServer()" not in init_block, "init() must NOT block on await probeServer()"
-    print("[PASS] 5. Instant startup (zero broken-image icons, parallel preview) & frontend v6.5.0 checks passed")
+    print("[PASS] 5. Instant startup (zero broken-image icons, parallel preview) & frontend v6.6.0 checks passed")
 
 
 def test_installer_safe_target_and_version() -> None:
-    """Verify installer v6.5.0 parity, env-var shortcut escaping, and protection against wiping unrelated folders."""
+    """Verify installer v6.6.0 parity, frozen server_sync bundle coverage, env-var shortcut escaping, and safe-dir guard."""
     src = (REPO / "scripts" / "build_installer.py").read_text(encoding="utf-8")
-    assert 'VERSION = "6.5.0"' in src
-    assert 'APP_VERSION = "6.5.0"' in src
+    assert 'VERSION = "6.6.0"' in src
+    assert 'APP_VERSION = "6.6.0"' in src
     assert "$env:AL_LNK_PATH" in src, "_create_shortcut must use env vars instead of inline PS quoting"
+
+    # Verify scripts/build_exe.py bundles ALL SERVER_CORE_FILES & backend.server_sync for frozen .exe server sync
+    from backend.server_sync import SERVER_CORE_FILES
+    from scripts import build_exe
+    pyi_cmd = build_exe.build_pyinstaller_cmd()
+    assert "backend.server_sync" in pyi_cmd, "build_exe.py missing --hidden-import backend.server_sync"
+    add_datas = [pyi_cmd[i + 1] for i in range(len(pyi_cmd) - 1) if pyi_cmd[i] == "--add-data"]
+    for rel in SERVER_CORE_FILES:
+        if rel.startswith("server_worker/"):
+            assert any("server_worker" in d for d in add_datas), f"Missing server_worker data for {rel}"
+        else:
+            norm_rel = rel.replace("/", os.sep)
+            assert any(norm_rel in d for d in add_datas), f"Missing frozen --add-data source for {rel}"
 
     tree = ast.parse(src)
     wizard_code = None
@@ -243,7 +256,7 @@ def test_installer_safe_target_and_version() -> None:
 
     # Protected Home / Documents redirects safely
     assert safe_fn(Path.home()) == (Path.home() / "AutoLithoStudio").resolve()
-    print("[PASS] 6. Installer v6.5.0 version, env-var PowerShell safety & safe-install-dir guard verified")
+    print("[PASS] 6. Installer v6.6.0 version, frozen server_sync bundle, env-var PowerShell safety & safe-dir guard verified")
 
 
 if __name__ == "__main__":

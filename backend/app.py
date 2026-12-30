@@ -1,4 +1,4 @@
-"""AutoLitho Studio v6.5.0 — FastAPI Backend, Live Streaming Agent, Real GitHub OpenILT & Campus S-Litho."""
+"""AutoLitho Studio v6.6.0 — FastAPI Backend, Live Streaming Agent, Real GitHub OpenILT & Campus S-Litho."""
 
 from __future__ import annotations
 
@@ -42,9 +42,10 @@ from .batch_runner import BatchManager
 from .engines.local_physics import LocalOpticalEngine, SimOutput
 from .engines.openilt_bridge import OpenILTEngine
 from .engines.slitho_ssh import SLithoSSHEngine
-from .gds_io import layout_from_custom_rects, parse_gds_bytes, parse_glp_text, parse_image_bytes
+from . import server_sync
+from .gds_io import detect_opc_anchors, layout_from_custom_rects, parse_gds_bytes, parse_glp_text, parse_image_bytes
 from .gds_writer import write_gds
-from .layouts.library import BENCHMARK_LAYOUTS, LayoutSpec, RectFeature, list_layouts, recommend_exposure_for_layout
+from .layouts.library import BENCHMARK_LAYOUTS, LayoutSpec, RectFeature, list_layouts, rasterize_rects, recommend_exposure_for_layout
 from .live_console import console_bus
 from .metrics import safe_pct_reduction
 from .optimizers.opc_recipe import (
@@ -105,16 +106,20 @@ playbook_store = PlaybookStore(DATA_DIR / "playbook.json")
 litho_agent = SelfImprovingLithoAgent(playbook_store)
 project_store = ProjectStore(PROJECTS_DIR)
 
-console_bus.emit("SYSTEM", "AutoLitho Studio v6.5.0 initialized (DPI-Proof Desktop · Hardened Security · Instant Local Startup · 193i Default).", level="ok")
+console_bus.emit("SYSTEM", "AutoLitho Studio v6.6.0 initialized (SHA-256 Server Sync · Multi-Algo Detached Cockpit · Native S-Litho Hydration · Wafer Clearance Guard).", level="ok")
 
 CUSTOM_LAYOUTS: Dict[str, LayoutSpec] = {}
 _CUSTOM_LAYOUTS_LOCK = threading.RLock()
 _PREFS_LOCK = threading.Lock()
 LATEST_SIM_STATE: Dict[str, Any] = {"sim": None, "baseline": None, "window_nm": 3200.0, "dose_nominal": 45.0}
 
+CURRENT_ANCHORS_VERSION = 2
 _SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _LOCAL_ORIGIN_RE = re.compile(r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$", re.IGNORECASE)
-_SENSITIVE_PREF_KEYS = ("password", "api_key", "gemini_key", "secret", "token", "passphrase")
+_SENSITIVE_PREF_KEYS = (
+    "password", "api_key", "gemini_key", "secret", "token", "passphrase",
+    "webhook", "bot_token", "smtp_pass", "chat_id", "notify_secret",
+)
 
 
 def _safe_token(value: str, label: str = "identifier") -> str:
@@ -162,6 +167,7 @@ def _serialize_layout(spec: LayoutSpec) -> Dict[str, Any]:
         "inner_corners": [list(c) for c in spec.inner_corners],
         "line_ends": [list(le) for le in spec.line_ends],
         "sraf_slots": [list(s) for s in spec.sraf_slots],
+        "anchors_version": CURRENT_ANCHORS_VERSION,
     }
 
 
@@ -196,14 +202,44 @@ def _deserialize_layout(d: Dict[str, Any]) -> LayoutSpec:
     )
 
 
+def _refresh_spec_anchors_if_needed(spec: LayoutSpec, raw_dict: Dict[str, Any]) -> bool:
+    """Refresh outer_corners, inner_corners & line_ends for pre-v6.6 saved custom layouts (anchors_version < 2)."""
+    ver = int(raw_dict.get("anchors_version") or 0)
+    if ver >= CURRENT_ANCHORS_VERSION:
+        return False
+    if not spec.rects or not any(int(getattr(r, "polarity", 1)) > 0 for r in spec.rects):
+        return False
+    try:
+        grid = rasterize_rects(spec.rects, float(spec.window_nm), grid_size=128)
+        outer_c, inner_c, line_ends, sraf_slots = detect_opc_anchors(grid, float(spec.window_nm))
+        spec.outer_corners = outer_c
+        spec.inner_corners = inner_c
+        spec.line_ends = line_ends
+        if sraf_slots or not spec.sraf_slots:
+            spec.sraf_slots = sraf_slots
+        return True
+    except Exception:
+        return False
+
+
 def _load_custom_layouts() -> None:
     if not CUSTOM_LAYOUTS_FILE.exists():
         return
+    upgraded = 0
     try:
         with _CUSTOM_LAYOUTS_LOCK:
             for d in json.loads(CUSTOM_LAYOUTS_FILE.read_text(encoding="utf-8")):
                 spec = _deserialize_layout(d)
+                if _refresh_spec_anchors_if_needed(spec, d):
+                    upgraded += 1
                 CUSTOM_LAYOUTS[spec.id] = spec
+        if upgraded > 0:
+            _save_custom_layouts()
+            console_bus.emit(
+                "DATA",
+                f"Auto-upgraded v6.6 OPC anchors (thin-bar corners + hammerhead line-ends) for {upgraded} saved custom layout(s).",
+                level="ok",
+            )
     except Exception:
         pass
 
@@ -266,7 +302,7 @@ def all_layout_summaries() -> List[Dict[str, Any]]:
     return customs + builtins
 
 
-app = FastAPI(title="AutoLitho Studio", version="6.5.0")
+app = FastAPI(title="AutoLitho Studio", version="6.6.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[],
@@ -336,6 +372,28 @@ def _playbook_summary() -> Dict[str, Any]:
     }
 
 
+def _render_lab_report_html(payload: Dict[str, Any]) -> str:
+    """Render publication Lab Report HTML augmented with v6.6.0 banner & min_wafer_clearance_nm badge."""
+    doc = render_html_report(payload)
+    doc = doc.replace("AUTOLITHO STUDIO v6.5.0", "AUTOLITHO STUDIO v6.6.0")
+    om = payload.get("best_metrics") or {}
+    clr = om.get("min_wafer_clearance_nm")
+    if clr is not None:
+        try:
+            clr_f = float(clr)
+            clr_cls = "err" if clr_f <= 0.0 else ("rev" if clr_f < 25.0 else "ok")
+            clr_badge = f" <span class='badge {clr_cls}' style='margin-left:6px;'>Min Wafer Clearance: {clr_f:.1f} nm</span>"
+            marker = '<div style="margin-top:6px;">'
+            pos = doc.find(marker)
+            if pos != -1:
+                end_div = doc.find("</div>", pos)
+                if end_div != -1:
+                    doc = doc[:end_div] + clr_badge + doc[end_div:]
+        except (TypeError, ValueError):
+            pass
+    return doc
+
+
 def _pack_opt_result(layout: LayoutSpec, res: OptimizationResult) -> Dict[str, Any]:
     safe_lid = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(layout.id or "run")).strip("_")[:64] or "run"
     run_id = f"{safe_lid}_{int(time.time())}_{uuid.uuid4().hex[:6]}"
@@ -372,7 +430,7 @@ def _pack_opt_result(layout: LayoutSpec, res: OptimizationResult) -> Dict[str, A
         "playbook_summary": _playbook_summary(),
     }
     report_path = EXPORTS_DIR / f"{run_id}_report.html"
-    report_path.write_text(render_html_report(payload), encoding="utf-8")
+    report_path.write_text(_render_lab_report_html(payload), encoding="utf-8")
     (RUNS_DIR / f"{run_id}.json").write_text(
         json.dumps({k: v for k, v in payload.items() if "panels" not in k}, indent=2),
         encoding="utf-8",
@@ -423,16 +481,29 @@ class OpticsOverride(BaseModel):
     immersion_index: Optional[float] = None
 
 
+class ServerSyncRequest(BaseModel):
+    force: bool = False
+    bootstrap_venv: bool = False
+
+
+class PullAllBatchesRequest(BaseModel):
+    include_running: bool = False
+    force: bool = False
+
+
 class BatchStartRequest(BaseModel):
     name: str = "Overnight Mask Run"
     layout_ids: List[str] = Field(default_factory=lambda: ["isolated_bar", "h_bar_pullback", "l_bend_elbow", "t_junction"])
     solvers: List[str] = Field(default_factory=lambda: ["agentic_opc"])
     engine_mode: str = "local"
     iterations: int = 4
+    pack_size: int = 6
     max_hours: float = 8.0
     use_playbook: bool = True
     auto_exposure_per_mask: bool = False
+    evaluate_corners: bool = True
     optics: Optional[OpticsOverride] = None
+    notify: Optional[Dict[str, Any]] = None
 
 
 class EngineBenchmarkRequest(BaseModel):
@@ -535,7 +606,7 @@ def api_console_stream():
 
 # -------------------- Health, Update Check, SSH & Security Watchdog --------------------
 
-APP_VERSION = "6.5.0"
+APP_VERSION = "6.6.0"
 GITHUB_RELEASES_API = "https://api.github.com/repos/ObiedaM/autolitho-studio/releases/latest"
 GITHUB_RELEASES_URL = "https://github.com/ObiedaM/autolitho-studio/releases/latest"
 _UPDATE_CACHE_LOCK = threading.Lock()
@@ -954,7 +1025,30 @@ def api_ssh_bootstrap(req: Optional[SSHConfigureRequest] = None) -> Dict[str, An
     res = ssh_manager.bootstrap_worker()
     if not res.get("connected"):
         raise HTTPException(status_code=502, detail=res.get("error", "SSH bootstrap failed"))
+    # v6.6: Auto-sync full SHA-256 server core bundle on Connect & Auto-Setup Server
+    try:
+        sync_res = server_sync.sync_server_core(ssh_manager, force=False, bootstrap_venv=False)
+        res["sync"] = sync_res
+    except Exception as exc:
+        res["sync"] = {"ok": False, "synced": False, "error": str(exc)}
     return res
+
+
+@app.get("/api/server/sync-status")
+def api_server_sync_status() -> Dict[str, Any]:
+    """Compare local SHA-256 server bundle against campus Linux server & report Python parity mode."""
+    return server_sync.check_remote_sync_status(ssh_manager)
+
+
+@app.post("/api/server/sync")
+def api_server_sync(req: Optional[ServerSyncRequest] = None) -> Dict[str, Any]:
+    """Delta-sync AutoLitho v6.6 server core & workers (and optionally bootstrap ~/autolitho/venv)."""
+    force = bool(req.force) if req is not None else False
+    bootstrap_venv = bool(req.bootstrap_venv) if req is not None else False
+    try:
+        return server_sync.sync_server_core(ssh_manager, force=force, bootstrap_venv=bootstrap_venv)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Server sync failed: {exc}")
 
 
 @app.get("/api/server/status")
@@ -1182,7 +1276,7 @@ def api_simulate(req: SimulateRequest) -> Dict[str, Any]:
             ],
             "server_proof": slitho_engine.last_wire_proof.get("server_proof") if ("S-Litho" in engine.name and slitho_engine.last_wire_proof) else None,
         }
-        (EXPORTS_DIR / f"{run_id}_report.html").write_text(render_html_report(sim_report_payload), encoding="utf-8")
+        (EXPORTS_DIR / f"{run_id}_report.html").write_text(_render_lab_report_html(sim_report_payload), encoding="utf-8")
         exports_dict = {
             "gds_url": f"/api/export/{run_id}/gds",
             "script_url": f"/api/export/{run_id}/slitho_script",
@@ -1506,6 +1600,7 @@ def api_load_project(project_id: str) -> Dict[str, Any]:
     lay_d = doc.get("layout")
     if lay_d and lay_d.get("id") not in BENCHMARK_LAYOUTS:
         spec = _deserialize_layout(lay_d)
+        _refresh_spec_anchors_if_needed(spec, lay_d)
         with _CUSTOM_LAYOUTS_LOCK:
             CUSTOM_LAYOUTS[spec.id] = spec
         _save_custom_layouts()
@@ -1870,7 +1965,25 @@ async def api_batch_upload_many(
 def api_batch_start(req: BatchStartRequest) -> Dict[str, Any]:
     if not req.layout_ids:
         raise HTTPException(status_code=400, detail="Select at least one mask layout for the overnight batch.")
-    solvers = req.solvers or ["agentic_opc"]
+    # Deduplicate layout_ids and filter out 0-shape layouts before starting
+    clean_layout_ids: List[str] = []
+    seen_lids: set[str] = set()
+    skipped_empty: List[str] = []
+    for lid in req.layout_ids:
+        if lid in seen_lids:
+            continue
+        seen_lids.add(lid)
+        try:
+            sp = resolve_layout(lid)
+            if not sp.rects or not any(int(getattr(r, "polarity", 1)) > 0 for r in sp.rects):
+                skipped_empty.append(lid)
+                continue
+            clean_layout_ids.append(lid)
+        except KeyError:
+            continue
+    if not clean_layout_ids:
+        raise HTTPException(status_code=400, detail="No valid non-empty mask layouts selected (all empty or unknown).")
+    solvers = list(dict.fromkeys(req.solvers or ["agentic_opc"]))
     opt_dict = req.optics.model_dump(exclude_none=True) if req.optics else {}
     opt_dict.pop("window_nm", None)
     opt_dict.pop("epe_spec_nm", None)
@@ -1886,7 +1999,7 @@ def api_batch_start(req: BatchStartRequest) -> Dict[str, Any]:
     try:
         st = batch_manager.start_batch(
             name=req.name,
-            layout_ids=req.layout_ids,
+            layout_ids=clean_layout_ids,
             solvers=solvers,
             engine_mode=req.engine_mode,
             iterations=req.iterations,
@@ -1897,7 +2010,7 @@ def api_batch_start(req: BatchStartRequest) -> Dict[str, Any]:
             layout_name_map=name_map,
             auto_exposure_per_mask=req.auto_exposure_per_mask,
         )
-        return {"ok": True, "batch": st}
+        return {"ok": True, "batch": st, "skipped_empty_layouts": skipped_empty}
     except Exception as exc:
         raise HTTPException(status_code=409, detail=str(exc))
 
@@ -2105,43 +2218,109 @@ def api_metrology_cutline(req: CutlineRequest) -> Dict[str, Any]:
 
 # -------------------- Detached Campus Linux Overnight Daemon (Close Laptop!) --------------------
 
+_SERVER_ALLOWED_SOLVERS = ("agentic_opc", "adaptive_opc", "gwo_opc", "smo_gwo", "gradient_ilt")
+
+
 @app.post("/api/batch/remote/start")
+@app.post("/api/batch/server/start")
 def api_batch_remote_start(req: BatchStartRequest) -> Dict[str, Any]:
-    """Upload batch spec + batch_daemon.py and spawn a detached nohup daemon directly on the remote Linux server."""
+    """Auto-sync v6.6 server core, upload batch spec (+ optional chmod 600 notify_secret.json), and spawn detached Linux daemon."""
     if not req.layout_ids:
         raise HTTPException(status_code=400, detail="Select at least one mask layout.")
     if not BATCH_DAEMON_PATH.exists():
         raise HTTPException(status_code=500, detail="server_worker/batch_daemon.py missing.")
 
+    # Strict upfront validation of optional home notification config (HTTPS-only, non-SSRF, RAM-only)
+    notify_secret_json: Optional[str] = None
+    notify_summary = server_sync.redact_notify_config(req.notify)
+    if req.notify:
+        try:
+            notify_secret_json = server_sync.build_remote_notify_secret_payload(req.notify)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid notification settings: {exc}")
+
+    # Normalize & validate multi-algorithm solver matrix for detached campus S-Litho daemon
+    raw_solvers = req.solvers or ["agentic_opc"]
+    clean_solvers: List[str] = []
+    dropped_solvers: List[str] = []
+    for s in raw_solvers:
+        sk = str(s or "").strip().lower()
+        if sk in _SERVER_ALLOWED_SOLVERS:
+            if sk not in clean_solvers:
+                clean_solvers.append(sk)
+        elif sk:
+            dropped_solvers.append(sk)
+    if not clean_solvers:
+        if dropped_solvers:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Selected solver(s) {dropped_solvers} are not supported on the detached S-Litho daemon. Choose from: {', '.join(_SERVER_ALLOWED_SOLVERS)}.",
+            )
+        clean_solvers = ["gwo_opc"]
+
     opt_dict = req.optics.model_dump(exclude_none=True) if req.optics else {}
     # Each queued mask MUST preserve its own physical window_nm and epe_spec_nm (never inherit a giant Work-tab window!)
     opt_dict.pop("window_nm", None)
     opt_dict.pop("epe_spec_nm", None)
-    layouts_ser = []
+
+    # Deduplicate layout_ids & filter out 0-shape empty layouts cleanly BEFORE uploading
+    layouts_ser: List[Dict[str, Any]] = []
+    seen_lids: set[str] = set()
+    deduped_layouts = 0
+    skipped_empty: List[str] = []
     for lid in req.layout_ids:
+        if lid in seen_lids:
+            deduped_layouts += 1
+            continue
+        seen_lids.add(lid)
         try:
             spec = resolve_layout(lid, None if req.auto_exposure_per_mask else (opt_dict or None))
+            if not spec.rects or not any(int(getattr(r, "polarity", 1)) > 0 for r in spec.rects):
+                skipped_empty.append(lid)
+                continue
             layouts_ser.append(_serialize_layout(spec))
         except KeyError:
             continue
     if not layouts_ser:
-        raise HTTPException(status_code=400, detail="No valid layouts found.")
+        raise HTTPException(status_code=400, detail="No valid non-empty mask layouts found (all selected layouts were empty or invalid).")
 
     batch_id = f"srv_batch_{int(time.time())}_{uuid.uuid4().hex[:6]}"
     prof = ssh_manager.profile
     spec_doc = {
         "batch_id": batch_id,
-        "name": req.name.strip() or f"Server Overnight ({len(layouts_ser)} masks)",
+        "name": req.name.strip() or f"Server Overnight ({len(layouts_ser)} masks × {len(clean_solvers)} solvers)",
+        "solvers": clean_solvers,
+        "evaluate_corners": bool(req.evaluate_corners),
         "iterations": max(1, min(int(req.iterations), 5000)),
+        "pack_size": max(4, min(int(req.pack_size), 16)),
         "omp_threads": max(1, min(int(prof.omp_threads), 8)),
         "max_hours": max(0.1, min(float(req.max_hours), 48.0)),
         "auto_exposure_per_mask": bool(req.auto_exposure_per_mask),
         "early_stop_patience": 25,
+        "slitho_python": prof.slitho_python,
         "optics": opt_dict,
         "layouts": layouts_ser,
     }
+
     try:
-        # Reuse ONE Paramiko SSH connection for $HOME resolution, mkdir, SFTP upload, and detached nohup launch!
+        # Step 1: SHA-256 auto-sync guard — upgrade server automatically whenever synced == False!
+        auto_synced = False
+        sync_st = server_sync.check_remote_sync_status(ssh_manager)
+        if not sync_st.get("connected"):
+            raise RuntimeError(sync_st.get("error") or "Server unreachable")
+        if not sync_st.get("synced"):
+            console_bus.emit(
+                "SYNC",
+                f"Server bundle outdated ({len(sync_st.get('changed_files') or [])} file(s) changed) — auto-syncing v{server_sync.AUTOLITHO_SYNC_VERSION} before detached launch...",
+                level="warn",
+            )
+            sync_res = server_sync.sync_server_core(ssh_manager, force=False, bootstrap_venv=False)
+            if not sync_res.get("ok"):
+                raise RuntimeError(f"Auto-sync failed: {sync_res.get('error') or 'unknown sync error'}")
+            sync_st = sync_res
+            auto_synced = True
+
+        # Step 2: Reuse ONE Paramiko SSH connection for $HOME resolution, mkdir, SFTP upload (+ chmod 600 secret), and detached nohup launch!
         client = ssh_manager._open_client(timeout=12.0)
         try:
             _, out_ch, err_ch = client.exec_command("echo __HOME__=$HOME", timeout=10.0)
@@ -2161,13 +2340,18 @@ def api_batch_remote_start(req: BatchStartRequest) -> Dict[str, Any]:
             if mk_rc != 0:
                 raise RuntimeError(f"Could not create remote batch dir: {mk_err.read().decode('utf-8', errors='replace')}")
 
-            # Upload daemon script + batch_spec.json over SFTP
+            # Upload daemon script + secret-free batch_spec.json (+ optional chmod 600 notify_secret.json) over SFTP
             sftp = client.open_sftp()
             try:
                 with sftp.file(posixpath.join(remote_dir, "batch_daemon.py"), "w") as f:
                     f.write(BATCH_DAEMON_PATH.read_text(encoding="utf-8").replace("\r\n", "\n"))
                 with sftp.file(posixpath.join(remote_dir, "batch_spec.json"), "w") as f:
                     f.write(json.dumps(spec_doc, indent=2))
+                if notify_secret_json is not None:
+                    sec_rpath = posixpath.join(remote_dir, "notify_secret.json")
+                    with sftp.file(sec_rpath, "w") as sf:
+                        sf.write(notify_secret_json)
+                    sftp.chmod(sec_rpath, 0o600)
             finally:
                 sftp.close()
 
@@ -2190,21 +2374,44 @@ def api_batch_remote_start(req: BatchStartRequest) -> Dict[str, Any]:
             client.close()
 
         pid = out2.strip().splitlines()[-1] if out2.strip() else "?"
-        console_bus.emit("BATCH", f"Detached Linux overnight daemon started on {prof.host} (PID {pid}) -> {remote_dir}. You can close your laptop!", level="ok")
+        pw_label = "Full 3-Corner PVBand" if req.evaluate_corners else "Fast Nominal + Final 3-Corner"
+        sync_note = f"Auto-synced v{server_sync.AUTOLITHO_SYNC_VERSION} ({sync_st.get('local_hash8', '')}) · " if auto_synced else ""
+        skip_note = f" · skipped {len(skipped_empty)} empty" if skipped_empty else ""
+        dedup_note = f" · removed {deduped_layouts} dup(s)" if deduped_layouts else ""
+        notif_note = f" · notify={notify_summary['channel']}" if notify_summary.get("enabled") else ""
+        console_bus.emit(
+            "BATCH",
+            f"{sync_note}Detached Linux overnight daemon started on {prof.host} (PID {pid}, {len(layouts_ser)} masks × {len(clean_solvers)} solvers, {pw_label}{dedup_note}{skip_note}{notif_note}) -> {remote_dir}. You can close your laptop!",
+            level="ok",
+        )
         return {
             "ok": True,
             "batch_id": batch_id,
             "remote_pid": pid,
             "remote_dir": remote_dir,
-            "note": f"Running detached on {prof.host} (Linux PID {pid}). You can safely close AutoLitho and shut off your laptop; reconnect tomorrow to check progress & pull .GDS files.",
+            "solvers": clean_solvers,
+            "dropped_solvers": dropped_solvers,
+            "evaluate_corners": bool(req.evaluate_corners),
+            "deduped_layouts": deduped_layouts,
+            "skipped_empty_layouts": skipped_empty,
+            "auto_synced": auto_synced,
+            "sync_hash8": sync_st.get("local_hash8", ""),
+            "remote_python_mode": sync_st.get("remote_python_mode", "unknown"),
+            "notification": notify_summary,
+            "note": (
+                f"{sync_note}Running detached on {prof.host} (PID {pid} · {len(layouts_ser)} masks × {len(clean_solvers)} solvers · {pw_label}{dedup_note}{skip_note}{notif_note}). "
+                f"You can safely close AutoLitho and shut off your laptop; reconnect tomorrow to auto-pull results & .GDS files."
+            ),
         }
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Could not launch detached server batch (are you on campus Wi-Fi?): {exc}")
 
 
 @app.get("/api/batch/remote/list")
 def api_batch_remote_list() -> Dict[str, Any]:
-    """Inspect all detached overnight batches on the remote Linux server."""
+    """Inspect all detached overnight batches on the remote Linux server and flag completed ones not yet pulled locally."""
     try:
         script = (
             "import glob, json, os\n"
@@ -2231,9 +2438,24 @@ def api_batch_remote_list() -> Dict[str, Any]:
         rc, out, err = ssh_manager.exec_command(cmd, stdin_data=script, timeout=12.0, log_cmd=False)
         if rc != 0:
             raise RuntimeError(err or out)
-        return {"ok": True, "batches": json.loads(out.strip() or "[]")}
+        batches = json.loads(out.strip() or "[]")
+        unpulled_ids: List[str] = []
+        for b in batches:
+            bid = str(b.get("batch_id") or "")
+            is_valid_bid = bool(_SAFE_TOKEN_RE.fullmatch(bid))
+            pulled = bool(is_valid_bid and (BATCHES_DIR / bid / "state.json").is_file())
+            b["pulled_locally"] = pulled
+            st_low = str(b.get("status") or "").lower()
+            if is_valid_bid and (not pulled) and (not b.get("daemon_alive")) and st_low in ("completed", "stopped", "budget_reached"):
+                unpulled_ids.append(bid)
+        return {
+            "ok": True,
+            "batches": batches,
+            "unpulled_completed_count": len(unpulled_ids),
+            "unpulled_batch_ids": unpulled_ids,
+        }
     except Exception as exc:
-        return {"ok": False, "batches": [], "error": str(exc)}
+        return {"ok": False, "batches": [], "unpulled_completed_count": 0, "unpulled_batch_ids": [], "error": str(exc)}
 
 
 @app.post("/api/batch/remote/{batch_id}/stop")
@@ -2380,18 +2602,24 @@ def _hydrate_pulled_server_batch(batch_id: str, local_batch: Dict[str, Any]) -> 
     optics = spec.get("optics") or {}
     iterations = int(spec.get("iterations") or 0)
     evals_per_mask = (iterations * 4 + 1) if iterations > 0 else 0
+    pw_tag = ""
+    if "evaluate_corners" in local_batch:
+        pw_tag = " · 3-Corner PVBand" if local_batch.get("evaluate_corners") else " · Fast Nominal + Final 3-Corner"
+    elif "evaluate_corners" in spec:
+        pw_tag = " · 3-Corner PVBand" if spec.get("evaluate_corners") else " · Fast Nominal + Final 3-Corner"
     if spec.get("auto_exposure_per_mask"):
-        local_batch["exposure_label"] = f"Per-Mask Smart Auto-Exposure (193i / 248 / 405 Rayleigh) · ≤{iterations} waves/mask · Detached Campus S-Litho"
+        local_batch["exposure_label"] = f"Per-Mask Smart Auto-Exposure (193i / 248 / 405 Rayleigh) · ≤{iterations} waves/mask{pw_tag} · Detached Campus S-Litho"
     elif optics:
         lam = optics.get("wavelength_nm", 193.0)
         na = optics.get("na", 1.35)
         src = optics.get("source_type", "quasar")
         si = optics.get("sigma_inner", 0.60)
         so = optics.get("sigma_outer", 0.90)
-        local_batch["exposure_label"] = f"{lam} nm · NA {na} · {src} (σ {si}/{so}) · ≤{iterations} waves/mask · Detached Campus S-Litho"
+        local_batch["exposure_label"] = f"{lam} nm · NA {na} · {src} (σ {si}/{so}) · ≤{iterations} waves/mask{pw_tag} · Detached Campus S-Litho"
 
     spec_by_id = {str(lay.get("id")): lay for lay in spec.get("layouts", []) if isinstance(lay, dict)}
     panels_map: Dict[int, Dict[str, str]] = {}
+    batch_metrics_src = str(local_batch.get("metrics_source") or "")
 
     for idx, it in enumerate(local_batch.get("items", [])):
         if it.get("status") != "done":
@@ -2399,6 +2627,11 @@ def _hydrate_pulled_server_batch(batch_id: str, local_batch: Dict[str, Any]) -> 
         lid = str(it.get("layout_id") or "")
         if evals_per_mask > 0 and not it.get("total_evals"):
             it["total_evals"] = evals_per_mask
+
+        item_metrics_src = str(it.get("metrics_source") or batch_metrics_src or "")
+        is_native_slitho = item_metrics_src.startswith("native_slitho")
+        if not item_metrics_src:
+            it["metrics_source"] = "legacy_preview"
 
         item_opt = it.get("optics_used") if isinstance(it.get("optics_used"), dict) and it.get("optics_used") else optics
         lay_dict = spec_by_id.get(lid)
@@ -2455,8 +2688,28 @@ def _hydrate_pulled_server_batch(batch_id: str, local_batch: Dict[str, Any]) -> 
             try:
                 base_sim = local_engine.evaluate_rects(lay_spec, lay_spec.rects)
                 rec = it.get("best_recipe") or {}
-                opt_rects = _apply_daemon_opc_rects(lay_dict, rec, item_opt) if lay_dict else apply_opc_recipe(lay_spec, OPCRecipe.from_dict(rec))
-                opt_sim = local_engine.evaluate_rects(lay_spec, opt_rects)
+                use_full_opc = is_native_slitho or any(
+                    abs(float(rec.get(k, 0.0) or 0.0)) > 1e-6
+                    for k in ("hammerhead_ext_nm", "hammerhead_flare_nm", "sraf_width_nm")
+                )
+                opt_rects = (
+                    apply_opc_recipe(lay_spec, OPCRecipe.from_dict(rec))
+                    if (use_full_opc or not lay_dict)
+                    else _apply_daemon_opc_rects(lay_dict, rec, item_opt)
+                )
+                opt_lay_spec = lay_spec
+                smo_src = rec.get("smo_source") if isinstance(rec, dict) else None
+                if isinstance(smo_src, dict):
+                    opt_lay_spec = copy.deepcopy(lay_spec)
+                    if smo_src.get("source_type"):
+                        opt_lay_spec.source_type = str(smo_src["source_type"])
+                    if smo_src.get("sigma_outer") is not None:
+                        opt_lay_spec.sigma_outer = float(smo_src["sigma_outer"])
+                    if smo_src.get("sigma_inner") is not None:
+                        opt_lay_spec.sigma_inner = float(smo_src["sigma_inner"])
+                    if smo_src.get("pole_angle_deg") is not None:
+                        opt_lay_spec.pole_angle_deg = float(smo_src["pole_angle_deg"])
+                opt_sim = local_engine.evaluate_rects(opt_lay_spec, opt_rects)
                 bp = _render_panels(base_sim)
                 op = _render_panels(opt_sim)
                 panels_map[idx] = {
@@ -2465,17 +2718,22 @@ def _hydrate_pulled_server_batch(batch_id: str, local_batch: Dict[str, Any]) -> 
                     "opt_wafer_png": op.get("wafer_png", ""),
                     "opt_error_png": op.get("error_png", ""),
                 }
-                # Populate auxiliary metrology from hydrated masks while strictly preserving S-Litho score/EPE/runtime
-                it["mrc_shots"] = len(opt_rects)
-                it["base_l2_pct"] = round(float(base_sim.metrics.l2_pct), 2)
-                it["opt_l2_pct"] = round(float(opt_sim.metrics.l2_pct), 2)
-                it["base_pvb_pct"] = round(float(base_sim.metrics.pvband_pct), 1)
-                it["opt_pvb_pct"] = round(float(opt_sim.metrics.pvband_pct), 1)
-                it["base_epe_max_nm"] = round(float(base_sim.metrics.epe_max_nm), 1)
-                it["opt_epe_max_nm"] = round(float(opt_sim.metrics.epe_max_nm), 1)
-                it["base_violations"] = int(base_sim.metrics.epe_violations)
-                it["opt_violations"] = int(opt_sim.metrics.epe_violations)
-                it["hotspots_after"] = [h.to_dict() for h in opt_sim.metrics.hotspots[:4]]
+                if is_native_slitho:
+                    # v6.6 Native S-Litho Hydration: STRICTLY preserve S-Litho's real native metrics!
+                    if not it.get("mrc_shots"):
+                        it["mrc_shots"] = len(opt_rects)
+                else:
+                    # Legacy pre-v6.6 batches lacked native L2/PVBand/violations: fill preview auxiliary metrology
+                    it["mrc_shots"] = len(opt_rects)
+                    it["base_l2_pct"] = round(float(base_sim.metrics.l2_pct), 2)
+                    it["opt_l2_pct"] = round(float(opt_sim.metrics.l2_pct), 2)
+                    it["base_pvb_pct"] = round(float(base_sim.metrics.pvband_pct), 1)
+                    it["opt_pvb_pct"] = round(float(opt_sim.metrics.pvband_pct), 1)
+                    it["base_epe_max_nm"] = round(float(base_sim.metrics.epe_max_nm), 1)
+                    it["opt_epe_max_nm"] = round(float(opt_sim.metrics.epe_max_nm), 1)
+                    it["base_violations"] = int(base_sim.metrics.epe_violations)
+                    it["opt_violations"] = int(opt_sim.metrics.epe_violations)
+                    it["hotspots_after"] = [h.to_dict() for h in opt_sim.metrics.hotspots[:4]]
             except Exception:
                 pass
 
@@ -2497,6 +2755,193 @@ def _hydrate_pulled_server_batch(batch_id: str, local_batch: Dict[str, Any]) -> 
     batch_manager._panels_dirty.add(batch_id)
     batch_manager._save_state(local_batch)
     return local_batch
+
+
+def _opt_float(val: Any, default: Any = "") -> Any:
+    if val in ("", None):
+        return default
+    try:
+        f = float(val)
+        return f if math.isfinite(f) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _opt_int(val: Any, default: Any = "") -> Any:
+    if val in ("", None):
+        return default
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _normalize_and_hydrate_pulled_dir(safe_bid: str, local_dir: Path, pulled_gds: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Normalize a downloaded remote server batch directory into BatchManager state & hydrate Morning Report."""
+    state_file = local_dir / "state.json"
+    if not state_file.exists():
+        raise RuntimeError(f"state.json not found in {local_dir}")
+    raw_st = json.loads(state_file.read_text(encoding="utf-8"))
+    if pulled_gds is None:
+        pulled_gds = sorted(f.name for f in local_dir.iterdir() if f.is_file() and f.name.endswith(".gds"))
+
+    batch_metrics_src = str(raw_st.get("metrics_source") or "")
+    batch_runtime_mode = str(raw_st.get("runtime_mode") or "")
+    raw_items = raw_st.get("items", []) or []
+    multi_solver = len(set(str(x.get("solver") or "gwo_opc") for x in raw_items)) > 1
+
+    norm_items: List[Dict[str, Any]] = []
+    for idx, it in enumerate(raw_items):
+        raw_lid = str(it.get("layout_id") or f"mask_{idx}")
+        safe_lid = re.sub(r"[^a-zA-Z0-9_-]+", "_", raw_lid).strip("_")[:56] or f"mask_{idx}"
+        solver_raw = str(it.get("solver") or "gwo_opc")
+        safe_slv = re.sub(r"[^a-zA-Z0-9_-]+", "_", solver_raw).strip("_")[:24] or "opc"
+        run_id = f"{safe_bid}_{safe_lid}_{safe_slv}" if multi_solver else f"{safe_bid}_{safe_lid}"
+
+        raw_gds_name = Path(str(it.get("gds_path") or "")).name
+        gds_src_name = raw_gds_name if (raw_gds_name.endswith(".gds") and "/" not in raw_gds_name and "\\" not in raw_gds_name and ".." not in raw_gds_name) else ""
+        src_gds_path = (local_dir / gds_src_name).resolve() if gds_src_name else None
+        has_gds = bool(src_gds_path and src_gds_path.is_relative_to(local_dir) and src_gds_path.is_file())
+        if has_gds and src_gds_path is not None:
+            dst_gds = (EXPORTS_DIR / f"{run_id}.gds").resolve()
+            if dst_gds.is_relative_to(EXPORTS_DIR.resolve()):
+                dst_gds.write_bytes(src_gds_path.read_bytes())
+
+        st_item = str(it.get("status", "pending"))
+        item_msrc = str(it.get("metrics_source") or batch_metrics_src or "")
+        is_native = item_msrc.startswith("native_slitho")
+        is_skipped = (st_item == "skipped")
+
+        b_sc = it.get("base_score") if it.get("base_score") not in ("", None) else it.get("base_epe_score")
+        o_sc = it.get("opt_score") if it.get("opt_score") not in ("", None) else it.get("opt_epe_score")
+        imp_pct = it.get("improvement_pct") if it.get("improvement_pct") not in ("", None) else it.get("gain_pct")
+        b_epe = it.get("base_epe_nm") if it.get("base_epe_nm") not in ("", None) else it.get("base_epe_score")
+        o_epe = it.get("opt_epe_nm") if it.get("opt_epe_nm") not in ("", None) else it.get("opt_epe_score")
+        epe_red = it.get("epe_reduction_pct") if it.get("epe_reduction_pct") not in ("", None) else it.get("gain_pct")
+
+        solver_display = str(it.get("solver_label") or (solver_raw if is_native else f"{solver_raw} (server)"))
+        norm_items.append({
+            "index": idx,
+            "layout_id": raw_lid,
+            "layout_name": str(it.get("layout_name") or raw_lid),
+            "solver": solver_display,
+            "solver_id": solver_raw,
+            "engine_mode": "slitho",
+            "runtime_mode": str(it.get("runtime_mode") or batch_runtime_mode),
+            "metrics_source": item_msrc or "legacy_preview",
+            "status": st_item,
+            "base_score": "" if is_skipped else _opt_float(b_sc, 0.0),
+            "opt_score": "" if is_skipped else _opt_float(o_sc, 0.0),
+            "improvement_pct": "" if is_skipped else _opt_float(imp_pct, 0.0),
+            "base_epe_nm": "" if is_skipped else _opt_float(b_epe, 0.0),
+            "opt_epe_nm": "" if is_skipped else _opt_float(o_epe, 0.0),
+            "epe_reduction_pct": "" if is_skipped else _opt_float(epe_red, 0.0),
+            "base_epe_max_nm": "" if is_skipped else _opt_float(it.get("base_epe_max_nm"), ""),
+            "opt_epe_max_nm": "" if is_skipped else _opt_float(it.get("opt_epe_max_nm"), ""),
+            "base_l2_pct": "" if is_skipped else _opt_float(it.get("base_l2_pct"), 0.0),
+            "opt_l2_pct": "" if is_skipped else _opt_float(it.get("opt_l2_pct"), 0.0),
+            "base_pvb_pct": "" if is_skipped else _opt_float(it.get("base_pvb_pct"), 0.0),
+            "opt_pvb_pct": "" if is_skipped else _opt_float(it.get("opt_pvb_pct"), 0.0),
+            "pvband_reduction_pct": "" if is_skipped else _opt_float(it.get("pvband_reduction_pct"), ""),
+            "base_violations": "" if is_skipped else _opt_int(it.get("base_violations"), ""),
+            "opt_violations": "" if is_skipped else _opt_int(it.get("opt_violations"), ""),
+            "bridging_count": 0 if is_skipped else int(it.get("bridging_count") or 0),
+            "pinching_count": 0 if is_skipped else int(it.get("pinching_count") or 0),
+            "sraf_print_count": 0 if is_skipped else int(it.get("sraf_print_count") or 0),
+            "pw_topology_errors": 0 if is_skipped else int(it.get("pw_topology_errors") or 0),
+            "topology_ok": bool(it.get("topology_ok", True)),
+            "base_min_wafer_clearance_nm": _opt_float(it.get("base_min_wafer_clearance_nm"), None),
+            "min_wafer_clearance_nm": _opt_float(it.get("min_wafer_clearance_nm"), None),
+            "mrc_shots": _opt_int(it.get("mrc_shots"), 0),
+            "hotspots_after": list(it.get("hotspots_after") or []),
+            "runtime_sec": float(it.get("runtime_sec") or 0.0),
+            "run_id": run_id if has_gds else "",
+            "gds_file": gds_src_name if has_gds else "",
+            "best_recipe": it.get("best_recipe") or {},
+            "total_evals": int(it.get("total_evals") or 0),
+            "optics_used": it.get("optics_used") or {},
+            "error": str(it.get("error") or ""),
+        })
+
+    done_cnt = sum(1 for x in norm_items if x["status"] == "done")
+    fail_cnt = sum(1 for x in norm_items if x["status"] == "failed")
+    skip_cnt = sum(1 for x in norm_items if x["status"] == "skipped")
+    raw_name = str(raw_st.get("name") or safe_bid)
+    clean_name = raw_name if raw_name.startswith("[Pulled Server]") else f"[Pulled Server] {raw_name}"
+    local_batch: Dict[str, Any] = {
+        "batch_id": safe_bid,
+        "name": clean_name,
+        "status": raw_st.get("status", "completed"),
+        "engine_mode": "slitho",
+        "daemon_version": str(raw_st.get("daemon_version") or ""),
+        "runtime_mode": batch_runtime_mode,
+        "metrics_source": batch_metrics_src or ("native_slitho" if any(str(x.get("metrics_source", "")).startswith("native_slitho") for x in norm_items) else "legacy_preview"),
+        "evaluate_corners": raw_st.get("evaluate_corners", True),
+        "solvers": raw_st.get("solvers") or [],
+        "deduped_count": int(raw_st.get("deduped_count") or 0),
+        "notification": raw_st.get("notification") or {"channel": "none", "sent": False, "note": ""},
+        "created_at": raw_st.get("created_at", time.strftime("%Y-%m-%d %H:%M:%S")),
+        "elapsed_sec": float(raw_st.get("elapsed_sec") or 0.0),
+        "completed_count": done_cnt,
+        "failed_count": fail_cnt,
+        "skipped_count": skip_cnt,
+        "total_count": len(norm_items),
+        "exposure_label": "Pulled from Detached Campus Synopsys S-Litho Daemon",
+        "pulled_from_server": True,
+        "pulled_gds_files": pulled_gds,
+        "items": norm_items,
+    }
+    return _hydrate_pulled_server_batch(safe_bid, local_batch)
+
+
+@app.post("/api/batch/remote/pull-all")
+def api_batch_remote_pull_all(req: Optional[PullAllBatchesRequest] = None) -> Dict[str, Any]:
+    """Auto-pull all completed (and not yet pulled) detached server batches locally & hydrate their Morning Reports."""
+    include_running = bool(req.include_running) if req is not None else False
+    force = bool(req.force) if req is not None else False
+    try:
+        pull_res = server_sync.pull_all_completed_batches(
+            ssh_manager,
+            BATCHES_DIR,
+            include_running=include_running,
+            force=force,
+        )
+        hydrated_batches: List[Dict[str, Any]] = []
+        for entry in pull_res.get("pulled", []):
+            bid = str(entry.get("batch_id") or "")
+            if not _SAFE_TOKEN_RE.fullmatch(bid):
+                continue
+            ldir = (BATCHES_DIR / bid).resolve()
+            if not ldir.is_relative_to(BATCHES_DIR.resolve()):
+                continue
+            try:
+                lb = _normalize_and_hydrate_pulled_dir(bid, ldir)
+                hydrated_batches.append({
+                    "batch_id": bid,
+                    "name": lb.get("name", bid),
+                    "completed_count": lb.get("completed_count", 0),
+                    "skipped_count": lb.get("skipped_count", 0),
+                    "total_count": lb.get("total_count", 0),
+                    "metrics_source": lb.get("metrics_source", ""),
+                    "gds_files": len(lb.get("pulled_gds_files") or []),
+                })
+            except Exception as exc_h:
+                console_bus.emit("BATCH", f"Warning hydrating auto-pulled batch '{bid}': {exc_h}", level="warn")
+        if hydrated_batches:
+            console_bus.emit(
+                "BATCH",
+                f"Auto-pulled & hydrated {len(hydrated_batches)} completed campus server batch(es) into local archive!",
+                level="ok",
+            )
+        return {
+            "ok": True,
+            "pulled": hydrated_batches,
+            "pulled_count": len(hydrated_batches),
+            "skipped": pull_res.get("skipped", []),
+            "skipped_count": pull_res.get("skipped_count", 0),
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Auto-pull failed: {exc}")
 
 
 @app.post("/api/batch/remote/{batch_id}/pull")
@@ -2529,8 +2974,8 @@ def api_batch_remote_pull(batch_id: str) -> Dict[str, Any]:
             try:
                 entries = sftp.listdir(remote_dir)
                 for fname in entries:
-                    # Reject path traversal characters including Windows backslashes on remote Linux filenames
-                    if not fname or "/" in fname or "\\" in fname or ".." in fname:
+                    # Reject path traversal characters AND NEVER pull notify_secret.json back down!
+                    if not fname or "/" in fname or "\\" in fname or ".." in fname or fname == "notify_secret.json":
                         continue
                     if fname.endswith((".json", ".csv", ".gds", ".log")):
                         rpath = posixpath.join(remote_dir, fname)
@@ -2545,73 +2990,15 @@ def api_batch_remote_pull(batch_id: str) -> Dict[str, Any]:
         finally:
             client.close()
 
-        state_file = local_dir / "state.json"
-        if not state_file.exists():
-            raise RuntimeError(f"state.json not found in {remote_dir}")
-        raw_st = json.loads(state_file.read_text(encoding="utf-8"))
-
-        # Normalize detached Linux daemon state into AutoLitho's native BatchManager format so Morning Report, CSV, ZIP & Inspector work identically!
-        norm_items: List[Dict[str, Any]] = []
-        for idx, it in enumerate(raw_st.get("items", [])):
-            raw_lid = str(it.get("layout_id") or f"mask_{idx}")
-            safe_lid = re.sub(r"[^a-zA-Z0-9_-]+", "_", raw_lid).strip("_")[:64] or f"mask_{idx}"
-            run_id = f"{safe}_{safe_lid}"
-            raw_gds_name = Path(str(it.get("gds_path") or "")).name
-            gds_src_name = raw_gds_name if (raw_gds_name.endswith(".gds") and "/" not in raw_gds_name and "\\" not in raw_gds_name and ".." not in raw_gds_name) else ""
-            src_gds_path = (local_dir / gds_src_name).resolve() if gds_src_name else None
-            has_gds = bool(src_gds_path and src_gds_path.is_relative_to(local_dir) and src_gds_path.is_file())
-            if has_gds and src_gds_path is not None:
-                dst_gds = (EXPORTS_DIR / f"{run_id}.gds").resolve()
-                if dst_gds.is_relative_to(EXPORTS_DIR.resolve()):
-                    dst_gds.write_bytes(src_gds_path.read_bytes())
-            b_sc = it.get("base_epe_score")
-            o_sc = it.get("opt_epe_score")
-            gain = it.get("gain_pct")
-            norm_items.append({
-                "index": idx,
-                "layout_id": raw_lid,
-                "layout_name": str(it.get("layout_name") or raw_lid),
-                "solver": "gwo_opc (server)",
-                "engine_mode": "slitho",
-                "status": it.get("status", "pending"),
-                "base_score": float(b_sc) if b_sc not in ("", None) else 0.0,
-                "opt_score": float(o_sc) if o_sc not in ("", None) else 0.0,
-                "improvement_pct": float(gain) if gain not in ("", None) else 0.0,
-                "base_epe_nm": float(b_sc) if b_sc not in ("", None) else 0.0,
-                "opt_epe_nm": float(o_sc) if o_sc not in ("", None) else 0.0,
-                "epe_reduction_pct": float(gain) if gain not in ("", None) else 0.0,
-                "base_l2_pct": 0.0,
-                "opt_l2_pct": 0.0,
-                "base_pvb_pct": 0.0,
-                "opt_pvb_pct": 0.0,
-                "runtime_sec": float(it.get("runtime_sec") or 0.0),
-                "run_id": run_id if has_gds else "",
-                "gds_file": gds_src_name if has_gds else "",
-                "best_recipe": it.get("best_recipe") or {},
-                "total_evals": int(it.get("total_evals") or 0),
-                "optics_used": it.get("optics_used") or {},
-                "error": it.get("error") or "",
-            })
-
-        done_cnt = sum(1 for x in norm_items if x["status"] == "done")
-        fail_cnt = sum(1 for x in norm_items if x["status"] == "failed")
-        local_batch = {
-            "batch_id": safe,
-            "name": f"[Pulled Server] {raw_st.get('name', safe)}",
-            "status": raw_st.get("status", "completed"),
-            "engine_mode": "slitho",
-            "created_at": raw_st.get("created_at", time.strftime("%Y-%m-%d %H:%M:%S")),
-            "elapsed_sec": float(raw_st.get("elapsed_sec") or 0.0),
-            "completed_count": done_cnt,
-            "failed_count": fail_cnt,
-            "total_count": len(norm_items),
-            "exposure_label": "Pulled from Detached Campus Synopsys S-Litho Daemon",
-            "pulled_from_server": True,
-            "pulled_gds_files": pulled_gds,
-            "items": norm_items,
-        }
-        local_batch = _hydrate_pulled_server_batch(safe, local_batch)
-        console_bus.emit("BATCH", f"Pulled server batch '{safe}' ({done_cnt}/{len(norm_items)} masks, {len(pulled_gds)} .GDS files) into local AutoLitho with 4-panel visuals & telemetry!", level="ok")
+        local_batch = _normalize_and_hydrate_pulled_dir(safe, local_dir, pulled_gds=pulled_gds)
+        done_cnt = local_batch.get("completed_count", 0)
+        total_cnt = local_batch.get("total_count", 0)
+        msrc = local_batch.get("metrics_source", "")
+        console_bus.emit(
+            "BATCH",
+            f"Pulled server batch '{safe}' ({done_cnt}/{total_cnt} masks, {len(pulled_gds)} .GDS files, metrics={msrc}) into local AutoLitho with 4-panel visuals & telemetry!",
+            level="ok",
+        )
         return {"ok": True, "batch": local_batch, "pulled_gds": pulled_gds}
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Failed to pull server batch '{safe}': {exc}")

@@ -32,91 +32,361 @@ def _decode_gds_real8(buf: bytes) -> float:
     return sign * mant * (16.0 ** exp)
 
 
+def _trace_orthogonal_boundary_loops(bw_bool: np.ndarray) -> List[List[Tuple[int, int]]]:
+    """Trace all directed unit boundary loops around foreground pixels (chrome on right, clear on left)."""
+    h, w = bw_bool.shape
+    adj: Dict[Tuple[int, int], List[Tuple[int, int]]] = {}
+    ys, xs = np.where(bw_bool)
+    for r, c in zip(ys.tolist(), xs.tolist()):
+        if r == 0 or not bw_bool[r - 1, c]:
+            adj.setdefault((r, c), []).append((r, c + 1))          # top edge: right (+X)
+        if c == w - 1 or not bw_bool[r, c + 1]:
+            adj.setdefault((r, c + 1), []).append((r + 1, c + 1))  # right edge: down (-Y)
+        if r == h - 1 or not bw_bool[r + 1, c]:
+            adj.setdefault((r + 1, c + 1), []).append((r + 1, c))  # bottom edge: left (-X)
+        if c == 0 or not bw_bool[r, c - 1]:
+            adj.setdefault((r + 1, c), []).append((r, c))          # left edge: up (+Y)
+
+    loops: List[List[Tuple[int, int]]] = []
+    used = set()
+    for start, nbrs in adj.items():
+        for nxt0 in nbrs:
+            if (start, nxt0) in used:
+                continue
+            pts: List[Tuple[int, int]] = [start]
+            prev, curr = start, nxt0
+            used.add((prev, curr))
+            while curr != start:
+                pts.append(curr)
+                cands = [n for n in adj[curr] if (curr, n) not in used]
+                if not cands:
+                    break
+                if len(cands) == 1:
+                    nxt = cands[0]
+                else:
+                    # At 2-way checkerboard saddle vertex, take the right turn (keeps 4-connected islands disjoint)
+                    dx1 = curr[1] - prev[1]
+                    dy1 = -(curr[0] - prev[0])
+                    nxt = cands[0]
+                    for cand in cands:
+                        dx2 = cand[1] - curr[1]
+                        dy2 = -(cand[0] - curr[0])
+                        if dx1 * dy2 - dy1 * dx2 < 0:
+                            nxt = cand
+                            break
+                used.add((curr, nxt))
+                prev, curr = curr, nxt
+            if len(pts) >= 4:
+                loops.append(pts)
+    return loops
+
+
+def _heal_1px_chamfers(
+    verts: List[Tuple[int, int]],
+) -> Tuple[List[Tuple[int, int]], Dict[Tuple[int, int], Tuple[int, int]]]:
+    """Collapse isolated 1-pixel corner chamfers (e.g. bilinear PNG resize bevels) back to crisp 90-deg corners.
+
+    Returns (healed_vertices, chamfer_anchor_map) where chamfer_anchor_map maps each extrapolated
+    90-deg corner vertex to its actual chrome-touching inner-bevel vertex so serifs on legacy
+    chamfered masks remain 100% attached to parent chrome under MRC parent-attachment checks.
+    """
+    def _udir(a: Tuple[int, int], b: Tuple[int, int]) -> Tuple[int, int]:
+        dr, dc = b[0] - a[0], b[1] - a[1]
+        length = abs(dr) + abs(dc)
+        return (dr // length, dc // length) if length > 0 else (0, 0)
+
+    v = list(verts)
+    chamfer_anchor: Dict[Tuple[int, int], Tuple[int, int]] = {}
+    changed = True
+    while changed and len(v) >= 6:
+        changed = False
+        m = len(v)
+        for i in range(m):
+            p_prev = v[(i - 1) % m]
+            p0 = v[i]
+            p1 = v[(i + 1) % m]
+            p2 = v[(i + 2) % m]
+            p_next = v[(i + 3) % m]
+            l0 = abs(p0[0] - p_prev[0]) + abs(p0[1] - p_prev[1])
+            l1 = abs(p1[0] - p0[0]) + abs(p1[1] - p0[1])
+            l2 = abs(p2[0] - p1[0]) + abs(p2[1] - p1[1])
+            l3 = abs(p_next[0] - p2[0]) + abs(p_next[1] - p2[1])
+            if l1 == 1 and l2 == 1 and l0 >= 2 and l3 >= 2 and (l0 + l3) >= 5:
+                if _udir(p_prev, p0) == _udir(p1, p2) and _udir(p0, p1) == _udir(p2, p_next):
+                    p_ext = (p0[0] + (p2[0] - p1[0]), p0[1] + (p2[1] - p1[1]))
+                    chamfer_anchor[p_ext] = p1
+                    skip = {i, (i + 1) % m, (i + 2) % m}
+                    merged: List[Tuple[int, int]] = []
+                    for k in range(m):
+                        if k == i:
+                            merged.append(p_ext)
+                        elif k not in skip:
+                            merged.append(v[k])
+                    v_clean: List[Tuple[int, int]] = []
+                    nm = len(merged)
+                    for k in range(nm):
+                        a, b, c = merged[(k - 1) % nm], merged[k], merged[(k + 1) % nm]
+                        if b != a and _udir(a, b) != _udir(b, c):
+                            v_clean.append(b)
+                    v = v_clean
+                    changed = True
+                    break
+    return v, chamfer_anchor
+
+
 def detect_opc_anchors(
     target_bin: np.ndarray,
     window_nm: float,
     max_corners: int = 64,
+    max_line_ends: int = 32,
 ) -> Tuple[
     List[Tuple[float, float, int, int]],
     List[Tuple[float, float, int, int]],
     List[Tuple[float, float, str, float]],
     List[Tuple[float, float, float, float]],
 ]:
-    """Automatically detect outer corners, inner concave corners, and SRAF slots from any 2D binary target."""
+    """Automatically detect outer corners, inner concave corners, line-end caps, and SRAF slots from any 2D binary target.
+
+    Uses exact orthogonal boundary-contour extraction (with 1px chamfer healing) on Manhattan shapes so thin
+    50-75 nm 193i bars and dense ICCAD-2013 Metal-1 clips keep 100% of their convex/concave corners and
+    exposed N/S/E/W hammerhead line-ends, while falling back cleanly to local fill+Sobel corner detection
+    on diagonal (45-deg) or curvilinear shapes.
+    """
     h, w = target_bin.shape
-    bw = (target_bin >= 0.5).astype(np.float32)
-    px_nm = window_nm / float(w)
-    half = window_nm / 2.0
+    bw_bool = (target_bin >= 0.5)
+    if not np.any(bw_bool) or np.all(bw_bool):
+        return [], [], [], []
 
-    # Local 7x7 fill around edge pixels gives wide separation:
-    # - 90-deg outer corner: ~16/49 = 0.33 (even if 1px chamfered from PNG resize)
-    # - straight edge:       ~28/49 = 0.57
-    # - 90-deg inner corner: ~40/49 = 0.82
-    eroded = ndimage.binary_erosion(bw > 0.5, structure=np.ones((3, 3)))
-    edge = (bw > 0.5) & (~eroded)
-    fill7 = ndimage.uniform_filter(bw, size=7)
-    gx = ndimage.sobel(bw, axis=1)
-    gy = ndimage.sobel(bw, axis=0)
+    bw = bw_bool.astype(np.float32)
+    px_x = float(window_nm) / float(w)
+    px_y = float(window_nm) / float(h)
+    px_min = min(px_x, px_y)
+    half = float(window_nm) / 2.0
+    max_inner = max(48, max_corners) if max_corners > 64 else min(48, max(24, max_corners))
 
-    outer_corners: List[Tuple[float, float, int, int]] = []
-    inner_corners: List[Tuple[float, float, int, int]] = []
-    min_dist_px = max(4.0, w * 0.05)
+    loops = _trace_orthogonal_boundary_loops(bw_bool)
+    manh_outer_cands: List[Tuple[float, float, float, float, int, int]] = []
+    manh_inner_cands: List[Tuple[float, float, float, float, int, int]] = []
+    line_end_cands: List[Tuple[float, float, float, float, str]] = []
+    non_manh_loops: List[List[Tuple[int, int]]] = []
 
-    def _far_enough(existing: List[Tuple[float, float, int, int]], x_nm: float, y_nm: float) -> bool:
-        md = min_dist_px * px_nm
-        for ex, ey, _, _ in existing:
-            if (ex - x_nm) ** 2 + (ey - y_nm) ** 2 < md * md:
-                return False
-        return True
+    dir_map = {(0, 1): "N", (0, -1): "S", (1, 0): "E", (-1, 0): "W"}
 
-    edge_pts = np.argwhere(edge)
-    convex_pts = [(float(fill7[r, c]), r, c) for r, c in edge_pts if fill7[r, c] <= 0.43]
-    convex_pts.sort(key=lambda t: t[0])
-    for _, r, c in convex_pts:
-        if len(outer_corners) >= max_corners:
-            break
-        x_nm = round(-half + (c + 0.5) * px_nm, 1)
-        y_nm = round(half - (r + 0.5) * px_nm, 1)
-        if not _far_enough(outer_corners, x_nm, y_nm):
+    for pts in loops:
+        n_pts = len(pts)
+        verts_raw: List[Tuple[int, int]] = []
+        for i in range(n_pts):
+            p0, p1, p2 = pts[(i - 1) % n_pts], pts[i], pts[(i + 1) % n_pts]
+            if (p1[0] - p0[0], p1[1] - p0[1]) != (p2[0] - p1[0], p2[1] - p1[1]):
+                verts_raw.append(p1)
+        if len(verts_raw) < 4:
             continue
-        sx = -1 if gx[r, c] > 0 else 1
-        sy = 1 if gy[r, c] > 0 else -1
-        outer_corners.append((x_nm, y_nm, sx, sy))
 
-    concave_pts = [(float(fill7[r, c]), r, c) for r, c in edge_pts if fill7[r, c] >= 0.70]
-    concave_pts.sort(key=lambda t: -t[0])
-    for _, r, c in concave_pts:
-        if len(inner_corners) >= min(48, max(24, max_corners)):
-            break
-        x_nm = round(-half + (c + 0.5) * px_nm, 1)
-        y_nm = round(half - (r + 0.5) * px_nm, 1)
-        if not _far_enough(inner_corners, x_nm, y_nm):
+        verts, chamfer_anchor = _heal_1px_chamfers(verts_raw)
+        m = len(verts)
+        if m < 4:
             continue
-        sx = -1 if gx[r, c] > 0 else 1
-        sy = 1 if gy[r, c] > 0 else -1
-        inner_corners.append((x_nm, y_nm, sx, sy))
+
+        edges: List[Tuple[Tuple[int, int], Tuple[int, int], int, int, int]] = []
+        tot_perim = 0
+        ge2_perim = 0
+        for i in range(m):
+            a, b = verts[i], verts[(i + 1) % m]
+            dr, dc = b[0] - a[0], b[1] - a[1]
+            seg_len = abs(dr) + abs(dc)
+            if seg_len <= 0:
+                continue
+            tot_perim += seg_len
+            if seg_len >= 2:
+                ge2_perim += seg_len
+            edges.append((a, b, dc // seg_len, -dr // seg_len, seg_len))
+
+        if len(edges) < 4 or tot_perim < 6:
+            continue
+
+        # Classify loop: >= 85% perimeter in axis-aligned segments >= 2px -> exact Manhattan geometry;
+        # otherwise (45-deg diagonals, circles, stars, bowties) -> raster fill+Sobel fallback.
+        if (ge2_perim / float(tot_perim)) < 0.85:
+            non_manh_loops.append(pts)
+            continue
+
+        m = len(edges)
+        lcx = -half + (sum(e[0][1] for e in edges) / float(m)) * px_x
+        lcy = half - (sum(e[0][0] for e in edges) / float(m)) * px_y
+        loop_r2 = lcx * lcx + lcy * lcy
+
+        # Cross product of consecutive math-coord edge vectors (chrome is on the right):
+        #   cross < 0 -> right turn -> OUTER (convex) corner
+        #   cross > 0 -> left turn  -> INNER (concave) corner
+        turns = [
+            edges[(i - 1) % m][2] * edges[i][3] - edges[(i - 1) % m][3] * edges[i][2]
+            for i in range(m)
+        ]
+
+        for i in range(m):
+            cross = turns[i]
+            if cross == 0:
+                continue
+            _, _, dx1, dy1, l_prev = edges[(i - 1) % m]
+            vtx, _, dx2, dy2, l_curr = edges[i]
+            # Ignore isolated 1px R-L aliasing jog on a wall, while keeping 1px thin bar ends (R-R)
+            if l_curr == 1 and turns[i] != turns[(i + 1) % m]:
+                continue
+            if l_prev == 1 and turns[i] != turns[(i - 1) % m]:
+                continue
+            # Left normal of edge (dx, dy) is (-dy, dx), pointing strictly from chrome into clear space.
+            # Summing adjacent left normals gives exact outward (sx, sy) for outer corners and exact
+            # open-quadrant (sx, sy) for inner corners (matching opc_recipe.py serifs & mousebites!).
+            sx = int((-dy1) + (-dy2))
+            sy = int(dx1 + dx2)
+            if sx == 0 or sy == 0:
+                continue
+            vr, vc = chamfer_anchor.get(vtx, vtx)
+            x_nm = round(float(-half + vc * px_x), 1)
+            y_nm = round(float(half - vr * px_y), 1)
+            pt_r2 = x_nm * x_nm + y_nm * y_nm
+            if cross < 0:
+                manh_outer_cands.append((loop_r2, pt_r2, y_nm, x_nm, sx, sy))
+            else:
+                manh_inner_cands.append((loop_r2, pt_r2, y_nm, x_nm, sx, sy))
+
+        # Exposed rectangular line-ends: boundary edges bracketed by two consecutive OUTER corners
+        # (guaranteed to face clear space and never an interior seam between touching rectangles).
+        for i in range(m):
+            if turns[i] < 0 and turns[(i + 1) % m] < 0:
+                a, b, dx, dy, seg_len = edges[i]
+                # Skip artificial wire truncations flush with the metrology clip frame border
+                if (
+                    (a[0] == 0 and b[0] == 0)
+                    or (a[0] == h and b[0] == h)
+                    or (a[1] == 0 and b[1] == 0)
+                    or (a[1] == w and b[1] == w)
+                ):
+                    continue
+                l_prev = edges[(i - 1) % m][4]
+                l_next = edges[(i + 1) % m][4]
+                dstr = dir_map.get((-dy, dx))
+                if dstr is None:
+                    continue
+                if dstr in ("N", "S"):
+                    span_nm = seg_len * px_x
+                    leg_prev_nm = l_prev * px_y
+                    leg_next_nm = l_next * px_y
+                else:
+                    span_nm = seg_len * px_y
+                    leg_prev_nm = l_prev * px_x
+                    leg_next_nm = l_next * px_x
+                leg_min_nm = min(leg_prev_nm, leg_next_nm)
+                leg_avg_nm = 0.5 * (leg_prev_nm + leg_next_nm)
+                if span_nm < 10.0 or leg_min_nm <= 1e-6:
+                    continue
+                # Reject square / near-square contact vias (0.85 <= W/H <= 1.15) and long side walls
+                if span_nm >= 0.85 * leg_min_nm:
+                    continue
+                # Require genuine narrow end-cap (<= 220 nm or aspect <= 0.52 of average segment length)
+                if not (span_nm <= 220.0 or span_nm <= 0.52 * leg_avg_nm):
+                    continue
+                ex = round(float(-half + 0.5 * (a[1] + b[1]) * px_x), 1)
+                ey = round(float(half - 0.5 * (a[0] + b[0]) * px_y), 1)
+                span_r = round(float(span_nm), 1)
+                line_end_cands.append((span_r, ex * ex + ey * ey, ey, ex, dstr))
+
+    def _dedup_manhattan(
+        cands: List[Tuple[float, float, float, float, int, int]],
+        limit: int,
+        md_nm: float,
+    ) -> List[Tuple[float, float, int, int]]:
+        # Sort by loop proximity to center first so capping keeps complete bars symmetrically
+        cands.sort(key=lambda t: (round(t[0], 1), round(t[1], 1), -t[2], t[3]))
+        out: List[Tuple[float, float, int, int]] = []
+        md2 = md_nm * md_nm
+        for _, _, y_nm, x_nm, sx, sy in cands:
+            if len(out) >= limit:
+                break
+            if any((ex - x_nm) ** 2 + (ey - y_nm) ** 2 < md2 for ex, ey, _, _ in out):
+                continue
+            out.append((float(x_nm), float(y_nm), int(sx), int(sy)))
+        return out
+
+    # Tiny 0.75px dedup prevents saddle duplicates while preserving all 4 corners on thin 50-75nm (2-6px) bars
+    outer_corners = _dedup_manhattan(manh_outer_cands, max_corners, 0.75 * px_min)
+    inner_corners = _dedup_manhattan(manh_inner_cands, max_inner, 0.75 * px_min)
+
+    # Clean raster fallback ONLY for non-Manhattan loops (45-deg diagonals, stars, curvilinear shapes)
+    if non_manh_loops:
+        nm_mask = np.zeros((h, w), dtype=bool)
+        for pts in non_manh_loops:
+            for vr, vc in pts:
+                nm_mask[max(0, vr - 2) : min(h, vr + 2), max(0, vc - 2) : min(w, vc + 2)] = True
+        # 4-connected erosion marks true boundary pixels without flagging interior diagonal staircase pixels on circles
+        cross3 = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], dtype=bool)
+        eroded = ndimage.binary_erosion(bw_bool, structure=cross3)
+        edge = bw_bool & (~eroded) & nm_mask
+        fill7 = ndimage.uniform_filter(bw, size=7)
+        gx = ndimage.sobel(bw, axis=1)
+        gy = ndimage.sobel(bw, axis=0)
+        min_dist_raster_nm = max(2.0, min(3.5, w * 0.025)) * px_min
+        md2_r = min_dist_raster_nm * min_dist_raster_nm
+
+        edge_pts = np.argwhere(edge)
+        convex_pts = [(float(fill7[r, c]), int(r), int(c)) for r, c in edge_pts if fill7[r, c] <= 0.43]
+        convex_pts.sort(key=lambda t: t[0])
+        for _, r, c in convex_pts:
+            if len(outer_corners) >= max_corners:
+                break
+            x_nm = round(float(-half + (c + 0.5) * px_x), 1)
+            y_nm = round(float(half - (r + 0.5) * px_y), 1)
+            if any((ex - x_nm) ** 2 + (ey - y_nm) ** 2 < md2_r for ex, ey, _, _ in outer_corners):
+                continue
+            sx = -1 if gx[r, c] > 0 else 1
+            sy = 1 if gy[r, c] > 0 else -1
+            outer_corners.append((float(x_nm), float(y_nm), int(sx), int(sy)))
+
+        concave_pts = [(float(fill7[r, c]), int(r), int(c)) for r, c in edge_pts if fill7[r, c] >= 0.70]
+        concave_pts.sort(key=lambda t: -t[0])
+        for _, r, c in concave_pts:
+            if len(inner_corners) >= max_inner:
+                break
+            x_nm = round(float(-half + (c + 0.5) * px_x), 1)
+            y_nm = round(float(half - (r + 0.5) * px_y), 1)
+            if any((ex - x_nm) ** 2 + (ey - y_nm) ** 2 < md2_r for ex, ey, _, _ in inner_corners):
+                continue
+            sx = -1 if gx[r, c] > 0 else 1
+            sy = 1 if gy[r, c] > 0 else -1
+            inner_corners.append((float(x_nm), float(y_nm), int(sx), int(sy)))
+
+    # Deduplicate and cap line-ends (prioritize narrowest / most pullback-prone tips symmetrically)
+    line_end_cands.sort(key=lambda t: (t[0], round(t[1], 1), -t[2], t[3]))
+    line_ends: List[Tuple[float, float, str, float]] = []
+    le_md2 = (1.5 * px_min) ** 2
+    for span_r, _, ey, ex, dstr in line_end_cands:
+        if len(line_ends) >= max_line_ends:
+            break
+        if any(d == dstr and (lx - ex) ** 2 + (ly - ey) ** 2 < le_md2 for lx, ly, d, _ in line_ends):
+            continue
+        line_ends.append((float(ex), float(ey), str(dstr), float(span_r)))
 
     # Auto-propose symmetric perimeter SRAF slots outside the pattern bounding box
-    ys_nz, xs_nz = np.where(bw > 0.5)
+    ys_nz, xs_nz = np.where(bw_bool)
     sraf_slots: List[Tuple[float, float, float, float]] = []
     if len(xs_nz) > 0:
-        x0 = -half + float(xs_nz.min()) * px_nm
-        x1 = -half + float(xs_nz.max() + 1) * px_nm
-        y1 = half - float(ys_nz.min()) * px_nm
-        y0 = half - float(ys_nz.max() + 1) * px_nm
+        x0 = -half + float(xs_nz.min()) * px_x
+        x1 = -half + float(xs_nz.max() + 1) * px_x
+        y1 = half - float(ys_nz.min()) * px_y
+        y0 = half - float(ys_nz.max() + 1) * px_y
         span_y = max(200.0, (y1 - y0) * 0.85)
         span_x = max(200.0, (x1 - x0) * 0.85)
-        pad = min(340.0, window_nm * 0.11)
+        pad = min(340.0, float(window_nm) * 0.11)
         if x0 - pad > -half + 100.0:
-            sraf_slots.append((round(x0 - pad, 1), round((y0 + y1) / 2.0, 1), 120.0, round(span_y, 1)))
+            sraf_slots.append((round(float(x0 - pad), 1), round(float((y0 + y1) / 2.0), 1), 120.0, round(float(span_y), 1)))
         if x1 + pad < half - 100.0:
-            sraf_slots.append((round(x1 + pad, 1), round((y0 + y1) / 2.0, 1), 120.0, round(span_y, 1)))
+            sraf_slots.append((round(float(x1 + pad), 1), round(float((y0 + y1) / 2.0), 1), 120.0, round(float(span_y), 1)))
         if y1 + pad < half - 100.0:
-            sraf_slots.append((round((x0 + x1) / 2.0, 1), round(y1 + pad, 1), round(span_x, 1), 120.0))
+            sraf_slots.append((round(float((x0 + x1) / 2.0), 1), round(float(y1 + pad), 1), round(float(span_x), 1), 120.0))
         if y0 - pad > -half + 100.0:
-            sraf_slots.append((round((x0 + x1) / 2.0, 1), round(y0 - pad, 1), round(span_x, 1), 120.0))
+            sraf_slots.append((round(float((x0 + x1) / 2.0), 1), round(float(y0 - pad), 1), round(float(span_x), 1), 120.0))
 
-    return outer_corners, inner_corners, [], sraf_slots
+    return outer_corners, inner_corners, line_ends, sraf_slots
 
 
 def _is_nondegenerate_poly(pts: List[Tuple[float, float]]) -> bool:
@@ -599,6 +869,7 @@ def parse_gds_bytes(
         "window_nm": window_nm,
         "detected_outer_corners": len(outer_c),
         "detected_inner_corners": len(inner_c),
+        "detected_line_ends": len(line_ends),
     }
     return spec, meta
 
@@ -632,7 +903,12 @@ def parse_image_bytes(
             img = rgba.convert("L")
     else:
         img = img_raw.convert("L")
-    img = img.resize((grid_size, grid_size), resample=Image.Resampling.BILINEAR)
+    resample_mode = (
+        Image.Resampling.BOX
+        if (img.width > grid_size or img.height > grid_size)
+        else Image.Resampling.BILINEAR
+    )
+    img = img.resize((grid_size, grid_size), resample=resample_mode)
     arr = np.array(img, dtype=np.float32) / 255.0
     bw = (arr < threshold) if invert else (arr >= threshold)
     target_bin = bw.astype(np.float32)
@@ -674,6 +950,7 @@ def parse_image_bytes(
         "fill_ratio_pct": round(100.0 * float(target_bin.mean()), 2),
         "detected_outer_corners": len(outer_c),
         "detected_inner_corners": len(inner_c),
+        "detected_line_ends": len(line_ends),
     }
     return spec, meta
 
@@ -821,5 +1098,6 @@ def parse_glp_text(
         "rect_count": len(rects),
         "detected_outer_corners": len(outer_c),
         "detected_inner_corners": len(inner_c),
+        "detected_line_ends": len(line_ends),
     }
     return spec, meta

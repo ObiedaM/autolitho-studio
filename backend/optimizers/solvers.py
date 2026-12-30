@@ -421,6 +421,10 @@ def run_adaptive_opc(
                 d1["serif_size_nm"] = max(0.0, d1["serif_size_nm"] - 35.0 * sc * step_scale)
                 d1["serif_offset_nm"] = max(-30.0 * sc, d1["serif_offset_nm"] - 15.0 * sc * step_scale)
                 reasons.append("break bridge short")
+            elif h.kind == "NEAR_BRIDGE_MARGIN":
+                d1["edge_bias_nm"] = float(np.clip(d1["edge_bias_nm"] - 8.0 * sc * step_scale, -80.0 * sc, 110.0 * sc))
+                d1["serif_size_nm"] = max(0.0, d1["serif_size_nm"] - 18.0 * sc * step_scale)
+                reasons.append("widen wafer clearance")
             elif h.kind == "PINCHING_OPEN":
                 d1["edge_bias_nm"] = float(np.clip(d1["edge_bias_nm"] + 20.0 * sc * step_scale, -80.0 * sc, 110.0 * sc))
                 d1["mousebite_size_nm"] = max(0.0, d1["mousebite_size_nm"] - 35.0 * sc * step_scale)
@@ -757,12 +761,22 @@ def run_smo_gwo(
         lay_copy.pole_angle_deg = src_cfg["pole_angle_deg"]
         return rec, src_cfg, lay_copy
 
-    def _eval_wolf(vec: np.ndarray) -> SimOutput:
-        rec, _, lay_c = _decode_wolf(vec)
-        rects = apply_opc_recipe(lay_c, rec)
+    def _eval_wave(wave_wolves: np.ndarray) -> List[SimOutput]:
+        decoded = [_decode_wolf(w) for w in wave_wolves]
+        rects_list = [apply_opc_recipe(lay_c, rec) for rec, _, lay_c in decoded]
         if isinstance(engine, SLithoSSHEngine):
-            return engine.evaluate_batch(lay_c, [rects], weights=weights, evaluate_corners=True)[0]
-        return engine.evaluate_rects(lay_c, rects, weights=weights)
+            src_cfgs = [dict(src_cfg) for _, src_cfg, _ in decoded]
+            return engine.evaluate_batch(
+                layout,
+                rects_list,
+                weights=weights,
+                evaluate_corners=True,
+                candidates_optics=src_cfgs,
+            )
+        return [
+            engine.evaluate_rects(lay_c, rects, weights=weights)
+            for (_, _, lay_c), rects in zip(decoded, rects_list)
+        ]
 
     # Seed wolf pack: wolf 0 = original baseline (no OPC, current source), others span Annular/Dipole/Quad/Quasar + OPC!
     cur_mode_idx = SMO_SOURCE_MODES.index(layout.source_type) if layout.source_type in SMO_SOURCE_MODES else 0
@@ -806,7 +820,7 @@ def run_smo_gwo(
     history: List[OptimizationStep] = []
     total_evals = 0
 
-    init_outs = [_eval_wolf(w) for w in wolves]
+    init_outs = _eval_wave(wolves)
     total_evals += len(init_outs)
     baseline = init_outs[0]
 
@@ -867,7 +881,7 @@ def run_smo_gwo(
             next_wolves[i] = np.clip(cand, lo, hi)
             next_wolves[i, :m_dim] *= active_mask[:m_dim]
 
-        outs = [_eval_wolf(w) for w in next_wolves]
+        outs = _eval_wave(next_wolves)
         total_evals += len(outs)
         improved = False
         for i, out in enumerate(outs):

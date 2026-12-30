@@ -630,7 +630,7 @@ def run_all_tests() -> None:
     }).encode())):
         u_new = app_mod.check_github_latest_release(force=True)
     with patch.object(urllib.request, "urlopen", return_value=_MockResp(json.dumps({
-        "tag_name": "v6.5.0", "name": "AutoLitho Studio v6.5.0", "html_url": "https://github.com/ObiedaM/autolitho-studio/releases/tag/v6.5.0"
+        "tag_name": "v6.6.0", "name": "AutoLitho Studio v6.6.0", "html_url": "https://github.com/ObiedaM/autolitho-studio/releases/tag/v6.6.0"
     }).encode())):
         u_same = app_mod.check_github_latest_release(force=True)
     with patch.object(urllib.request, "urlopen", side_effect=OSError("Offline / DNS failure")):
@@ -680,7 +680,7 @@ def run_all_tests() -> None:
     with patch.object(urllib.request, "urlopen", side_effect=OSError("Offline")):
         r_upd = client.get("/api/update-check?force=1")
     check("P19_fastapi_endpoint_fuzz_suite",
-          r_h.status_code == 200 and r_h.json()["version"] == "6.5.0"
+          r_h.status_code == 200 and r_h.json()["version"] == "6.6.0"
           and r_lay.status_code == 200
           and r_sim_ext.status_code == 200
           and r_404.status_code == 404

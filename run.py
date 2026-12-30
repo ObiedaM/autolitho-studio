@@ -16,7 +16,7 @@ def main() -> None:
     port = int(os.environ.get("AUTOLITHO_PORT", "8088"))
     host = os.environ.get("AUTOLITHO_HOST", "127.0.0.1")
     print("=" * 68)
-    print(f"  AutoLitho Studio v6.5.0 at:   http://{host}:{port}")
+    print(f"  AutoLitho Studio v6.6.0 at:   http://{host}:{port}")
     print("  Offline Local Optical Engine: READY (Abbe-Hopkins 128x128)")
     print("  Campus Synopsys S-Litho SSH:  Configure in Advanced -> Server")
     print("=" * 68)

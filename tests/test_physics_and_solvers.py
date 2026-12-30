@@ -373,10 +373,10 @@ def test_v64_hardening_regression_fixes() -> None:
     m1_neg = apply_opc_recipe(get_layout("m1_193i_45nm"), OPCRecipe(edge_bias_nm=-80.0), enforce_mrc=True)
     assert all(r.width >= 24.0 and r.height >= 24.0 for r in m1_neg)
 
-    # 6. /api/health version parity == 6.5.0
+    # 6. /api/health version parity == 6.6.0
     health = api_health()
-    assert health["version"] == "6.5.0", f"Expected /api/health version 6.5.0, got {health['version']}"
-    assert app_mod.app.version == "6.5.0"
+    assert health["version"] == "6.6.0", f"Expected /api/health version 6.6.0, got {health['version']}"
+    assert app_mod.app.version == "6.6.0"
 
     print(
         "[PASS] 5. v6.4.0+v6.5.0 hardening fixes (load-gds window_nm_override, safe_pct_reduction zero-PVB, "
@@ -518,7 +518,7 @@ def test_v65_security_and_hardening_fixes() -> None:
     # 6. Daemon version & zero /home/Students/ privacy leak check
     bd_src = (REPO / "server_worker" / "batch_daemon.py").read_text(encoding="utf-8")
     app_src = (REPO / "backend" / "app.py").read_text(encoding="utf-8")
-    assert '"daemon_version": "6.5-hardened"' in bd_src
+    assert 'DAEMON_VERSION = "6.6.0"' in bd_src and '"daemon_version": DAEMON_VERSION' in bd_src
     assert "/home/Students/" not in app_src
 
     print("[PASS] 6. v6.5.0 security, XSS, path-traversal, script-injection, NaN/clamp & uniqueness regression suite passed")

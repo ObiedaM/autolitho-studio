@@ -1,6 +1,6 @@
-r"""Build BOTH distribution packages for AutoLitho Studio v6.5.0 on local SSD:
-  1. AutoLithoStudio_v6.5.0_Windows_Portable.zip  (Zero-install portable archive)
-  2. AutoLithoStudio_Setup_v6.5.0.exe             (Native Windows GUI Setup Wizard: installs to
+r"""Build BOTH distribution packages for AutoLitho Studio v6.6.0 on local SSD:
+  1. AutoLithoStudio_v6.6.0_Windows_Portable.zip  (Zero-install portable archive)
+  2. AutoLithoStudio_Setup_v6.6.0.exe             (Native Windows GUI Setup Wizard: installs to
      %LOCALAPPDATA%\\Programs\\AutoLithoStudio, creates Desktop + Start Menu shortcuts with icon,
      registers in Windows Installed Apps with uninstaller, and keeps user files isolated in
      %LOCALAPPDATA%\\AutoLithoStudio!)
@@ -17,7 +17,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-VERSION = "6.5.0"
+VERSION = "6.6.0"
 ROOT = Path(__file__).resolve().parent.parent
 BUILD_ROOT = Path.home() / "AutoLithoStudio_Build"
 DIST_APP_DIR = BUILD_ROOT / "dist" / "AutoLithoStudio"
@@ -41,7 +41,7 @@ import zipfile
 from pathlib import Path
 
 APP_NAME = "AutoLitho Studio"
-APP_VERSION = "6.5.0"
+APP_VERSION = "6.6.0"
 PUBLISHER = "Obieda Hassouneh"
 UNINSTALL_REG_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\AutoLithoStudio"
 
